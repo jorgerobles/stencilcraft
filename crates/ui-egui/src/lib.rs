@@ -734,6 +734,36 @@ fn tick_style(index: f64, palette: Palette) -> (f32, egui::Color32) {
     }
 }
 
+/// Token colour for an operation kind: cutting kinds share the cut token,
+/// engraving the engrave token, everything else the plain text colour.
+fn kind_token_color(kind: stencilcraft_doc::OperationKind, palette: Palette) -> egui::Color32 {
+    use stencilcraft_doc::OperationKind::*;
+    match kind {
+        Cut | KissCut | DieCut => palette.cut_line,
+        Engrave => palette.engrave_line,
+        _ => palette.text,
+    }
+}
+
+/// The colour an operation row's swatch shows: the operation's stored colour
+/// when it parses, else the kind's token colour — the same fallback the canvas
+/// paint uses in [`shape_visual`]. Colour is display/filter only, never identity.
+pub fn operation_swatch_color(
+    op: &stencilcraft_doc::Operation,
+    theme: ColorTheme,
+) -> egui::Color32 {
+    let palette = Palette::for_theme(theme);
+    if let Some([r, g, b]) = op
+        .color
+        .as_deref()
+        .and_then(stencilcraft_doc::canvas::parse_hex_color)
+    {
+        egui::Color32::from_rgb(r, g, b)
+    } else {
+        kind_token_color(op.kind, palette)
+    }
+}
+
 /// Colour and stroke weight for one shape, given the document (its effective
 /// operation in `Document::operations`) and the view. The operation's material
 /// colour overrides the kind token when set (and parseable); an unparseable
@@ -756,16 +786,8 @@ fn shape_visual(
     {
         egui::Color32::from_rgb(r, g, b)
     } else {
-        match op.map(|op| op.kind) {
-            Some(
-                stencilcraft_doc::OperationKind::Cut
-                | stencilcraft_doc::OperationKind::KissCut
-                | stencilcraft_doc::OperationKind::DieCut
-                | stencilcraft_doc::OperationKind::PrintThenCut,
-            ) => palette.cut_line,
-            Some(stencilcraft_doc::OperationKind::Guide) | None => palette.text,
-            Some(_) => palette.engrave_line,
-        }
+        op.map(|op| kind_token_color(op.kind, palette))
+            .unwrap_or(palette.text)
     };
     (line_color, 1.5_f32.max(0.4 * view.zoom))
 }
