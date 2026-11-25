@@ -7,20 +7,19 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use craft_behavior::{IconId, Selection};
 use craft_draw::ui::pen::{
     BezierHit, BezierOverlay, BezierTool, EditPath, EditSubpath, HandlesShown, PathEdit,
     PathSelection, PenDraft,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use craft_settings::{Location, Settings, SettingsStore};
-use craft_theme::{ControlSize, TypeRole, Variant};
-use craft_ui::bars::{AlignAction, Bar, BarKind, BarTool, StatusMessage};
-use craft_ui::buttons::{Button, IconButton, ToggleButton};
-use craft_ui::choice::Checkbox;
-use craft_ui::contract::{
-    CollectionEvent, ColumnSpec, Entry, Props as _, Show as _, ShowCollection as _,
-    ShowContainer as _, ToggleColumn,
+use craft_theme::{ControlSize, TypeRole};
+use craft_ui::behavior::{RowInfo, Selection};
+use craft_ui::canvas::{Readout, RefSize, ReferencePoint, RulerNames, RulerUnits, Rulers};
+use craft_ui::composites::{PanelFooter, PropertyGroup, PropertyLabel, PropertyRow, SectionHeader};
+use craft_ui::controls::{
+    Button, ButtonVariant, Checkbox, IconButton, LinkButton, LinkMode, NumberField, Select, Slider,
+    SliderScale, TextField, ToggleButton,
 };
 use craft_ui::display::{Divider, Shade, Text};
 use craft_ui::list::{List, ListRow, RowInk, ToggleCell};
@@ -210,10 +209,39 @@ pub struct UserPrefs {
     /// UI language preference (`"auto"` matches the system locale; otherwise a BCP 47 tag).
     #[serde(default = "default_language")]
     pub language: String,
+    /// Modifier that opens the operation popup on the Add Layer button (D-02).
+    pub op_popup_modifier: OpPopupModifier,
+    /// Import source styling as operation layers instead of keeping geometry untouched
+    /// with non-binding hints (ADR 0001, GEO-03; default false).
+    pub import_legacy_style_operations: bool,
+    /// Bulk "new operation" actions over more shapes than this ask first
+    /// ("Create N operations? Continue?") (D-07; default 10).
+    pub bulk_confirm_threshold: u32,
 }
 
 fn default_language() -> String {
     i18n::SYSTEM.to_string()
+}
+
+/// The keyboard modifier that turns an Add Layer click into the operation popup (D-02).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OpPopupModifier {
+    #[default]
+    Shift,
+    Alt,
+    Control,
+    Command,
+}
+
+impl OpPopupModifier {
+    pub fn held(self, modifiers: egui::Modifiers) -> bool {
+        match self {
+            Self::Shift => modifiers.shift,
+            Self::Alt => modifiers.alt,
+            Self::Control => modifiers.ctrl,
+            Self::Command => modifiers.command,
+        }
+    }
 }
 
 impl Default for UserPrefs {
@@ -269,6 +297,9 @@ impl Default for UserPrefs {
             recent_new: Vec::new(),
             saved_new: Vec::new(),
             language: default_language(),
+            op_popup_modifier: OpPopupModifier::default(),
+            import_legacy_style_operations: false,
+            bulk_confirm_threshold: 10,
         }
     }
 }
@@ -1527,6 +1558,207 @@ pub enum CanvasViewCommand {
     Rotate(u8),
 }
 
+/// Stable key for one row of the geometry tree panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GeoKey {
+    /// The ".." row shown while a group is entered.
+    Up,
+    Group(u64),
+    /// A shape leaf (inside a group or under Unassigned).
+    Shape(u64),
+    Unassigned,
+}
+
+/// Stable key for one row of the operations panel (index into `Document::operations`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OpKey {
+    Op(usize),
+}
+
+/// Pre-built display data for one tree row; the panel never reads the doc mid-pass.
+struct RowVisual {
+    label: String,
+    detail: String,
+    icon: Option<Icon>,
+    eye: Option<bool>,
+    swatch: Option<egui::Color32>,
+    dimmed: bool,
+}
+
+/// Display label for an operation: the built-in preset catalogue's label where
+/// the kind matches a preset, the kind's wire name otherwise.
+fn operation_label(op: &stencilcraft_doc::Operation) -> String {
+    operation_preset(op)
+        .map(|preset| preset.label().to_string())
+        .unwrap_or_else(|| op.kind_name().to_string())
+}
+
+/// The icon an operation row shows: the preset catalogue's icon where the kind
+/// matches a preset, the stored icon name's slot otherwise.
+fn operation_icon(op: &stencilcraft_doc::Operation) -> Icon {
+    if let Some(preset) = operation_preset(op) {
+        return preset.icon();
+    }
+    match op.icon.as_deref() {
+        Some("scissors") => Icon::Scissors,
+        Some("flame") => Icon::Flame,
+        Some("spline") => Icon::Spline,
+        Some("ruler") => Icon::Ruler,
+        _ => Icon::Settings,
+    }
+}
+
+/// The built-in preset whose kind equals `op`'s, if any.
+fn operation_preset(op: &stencilcraft_doc::Operation) -> Option<operations::OperationPreset> {
+    operations::OperationPreset::ALL
+        .iter()
+        .copied()
+        .find(|preset| preset.kind() == op.kind)
+}
+
+/// The shapes a geometry-panel selection stands for: a group deep-selects to
+/// every shape it holds, nested groups included (D-08).
+fn shapes_of_geo_selection(doc: &stencilcraft_doc::Document, keys: &[GeoKey]) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::new();
+    for key in keys {
+        match key {
+            GeoKey::Group(id) => {
+                for shape in stencilcraft_ui_egui::layers::group_member_shapes(doc, *id) {
+                    if !out.contains(&shape) {
+                        out.push(shape);
+                    }
+                }
+            }
+            GeoKey::Shape(id) => {
+                if !out.contains(id) {
+                    out.push(*id);
+                }
+            }
+            GeoKey::Up | GeoKey::Unassigned => {}
+        }
+    }
+    out
+}
+
+/// The group that directly contains `id`, if any (for the ".." navigation row).
+fn parent_group(doc: &stencilcraft_doc::Document, id: u64) -> Option<u64> {
+    doc.groups.iter().find_map(|g| {
+        g.children
+            .iter()
+            .any(|c| matches!(c, stencilcraft_doc::GroupChild::Group(inner) if *inner == id))
+            .then_some(g.id)
+    })
+}
+
+/// Append one geometry shape row (skipped when the view-only filter hides it),
+/// with its operation tags as the row detail: `#id #id …` chips (D-09).
+fn push_shape_row(
+    doc: &stencilcraft_doc::Document,
+    hidden_ops: &std::collections::BTreeSet<u64>,
+    row_infos: &mut Vec<RowInfo<GeoKey>>,
+    visuals: &mut Vec<(GeoKey, RowVisual)>,
+    id: u64,
+    depth: usize,
+) {
+    use stencilcraft_ui_egui::layers;
+    if layers::shape_filtered_out(doc, id, hidden_ops) {
+        return;
+    }
+    let key = GeoKey::Shape(id);
+    let tags = layers::operation_tags(doc, id);
+    let detail = tags
+        .iter()
+        .filter_map(|i| doc.operations.get(*i))
+        .map(|op| format!("#{}", op.id))
+        .collect::<Vec<_>>()
+        .join(" ");
+    row_infos.push(RowInfo::leaf(key).at_depth(depth));
+    visuals.push((
+        key,
+        RowVisual {
+            label: format!("#{id}"),
+            detail,
+            icon: Some(Icon::Spline),
+            eye: None,
+            swatch: None,
+            dimmed: tags.is_empty(),
+        },
+    ));
+}
+
+/// A bulk "new operation" action waiting for its confirm gate (D-07).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingBulk {
+    kind: BulkKind,
+    /// Shapes the operations would cover.
+    shapes: Vec<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BulkKind {
+    ByColour,
+    AllSelected,
+    EachSelected,
+}
+
+impl BulkKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::ByColour => "New operation by colour",
+            Self::AllSelected => "New operation: all selected",
+            Self::EachSelected => "New operation: each selected",
+        }
+    }
+
+    /// The operations this action creates over `shapes`, as (name, color, members).
+    fn plan(
+        self,
+        doc: &stencilcraft_doc::Document,
+        shapes: &[u64],
+    ) -> Vec<(String, Option<String>, Vec<u64>)> {
+        match self {
+            Self::AllSelected => {
+                if shapes.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![("Cut".to_string(), None, shapes.to_vec())]
+                }
+            }
+            Self::EachSelected => shapes
+                .iter()
+                .map(|id| (format!("Cut #{id}"), None, vec![*id]))
+                .collect(),
+            Self::ByColour => {
+                // Group the shapes by their effective operation's colour; ids are
+                // canonical, colour is only the grouping/filter label here (D-06).
+                let mut order: Vec<Option<String>> = Vec::new();
+                let mut groups: Vec<(Option<String>, Vec<u64>)> = Vec::new();
+                for id in shapes {
+                    let color = doc.operation_of_shape(*id).and_then(|op| op.color.clone());
+                    match groups.iter_mut().find(|(c, _)| *c == color) {
+                        Some((_, members)) => members.push(*id),
+                        None => {
+                            order.push(color.clone());
+                            groups.push((color.clone(), vec![*id]));
+                        }
+                    }
+                }
+                let _ = order;
+                groups
+                    .into_iter()
+                    .map(|(color, members)| {
+                        let name = match &color {
+                            Some(c) => format!("Cut {c}"),
+                            None => "Cut".to_string(),
+                        };
+                        (name, color, members)
+                    })
+                    .collect()
+            }
+        }
+    }
+}
+
 pub struct StencilApp {
     /// The panel arrangement the dock shows and edits.
     pub workspace: Arc<Workspace<WorkspacePanel>>,
@@ -1570,6 +1802,34 @@ pub struct StencilApp {
     pub selected_shape: Option<u64>,
     pub selected_shapes: Vec<u64>,
     pub selected_layer: Option<usize>,
+    /// Which geometry-tree groups are expanded (group ids plus the Unassigned sentinel).
+    pub open_geo_groups: std::collections::BTreeSet<u64>,
+    /// The group the geometry panel is entered into (double-click), if any.
+    pub entered_group: Option<u64>,
+    /// The geometry tree's selection.
+    pub geo_selection: Selection<GeoKey>,
+    /// The operations list's selection.
+    pub op_selection: Selection<OpKey>,
+    /// View-only filter: operation ids whose shapes are hidden in the geometry
+    /// panel. Never persisted into the document (D-09).
+    pub hidden_ops: std::collections::BTreeSet<u64>,
+    /// A bulk action waiting for its confirm gate (D-07).
+    pub pending_bulk: Option<PendingBulk>,
+    /// The bulk confirm dialog's state.
+    pub bulk_dialog: DialogState,
+    /// The open tag-overflow popup: the shape row and the anchor it hangs from.
+    pub tag_popup: Option<(u64, egui::Response)>,
+    /// One-frame open command for the tag popup.
+    pub tag_popup_open: bool,
+    /// Shapes the hammer was clicked for, dispatched after the UI pass.
+    pub pending_hammer: Option<Vec<u64>>,
+    /// The open colour-picker popup (UI-05): the operation id it targets and the anchor.
+    pub color_popup: Option<(u64, egui::Response)>,
+    /// Working colour while the colour popup is open; committed on close when dirty.
+    pub color_popup_value: egui::Color32,
+    /// Whether the working colour changed since the popup opened.
+    pub color_popup_dirty: bool,
+    pub text_dialog: bool,
     /// File › Quit was chosen; the next frame closes the window.
     pub quit_requested: bool,
     /// File › New's dialog.
@@ -1935,6 +2195,20 @@ impl StencilApp {
             selected_shape: None,
             selected_shapes: Vec::new(),
             selected_layer: Some(0),
+            open_geo_groups: Default::default(),
+            entered_group: None,
+            geo_selection: Selection::default(),
+            op_selection: Selection::default(),
+            hidden_ops: Default::default(),
+            pending_bulk: None,
+            bulk_dialog: DialogState::new(),
+            tag_popup: None,
+            tag_popup_open: false,
+            pending_hammer: None,
+            color_popup: None,
+            color_popup_value: egui::Color32::WHITE,
+            color_popup_dirty: false,
+            text_dialog: false,
             quit_requested: false,
             new_doc: new_doc::NewDocState::default(),
             saved_document,
@@ -5265,201 +5539,465 @@ impl StencilApp {
         }
     }
 
+    /// The Layers workspace panel: geometry as geometry (groups + shapes) and
+    /// operations as operations (`Document.operations`), side by side.
     pub fn layers_panel(&mut self, ui: &mut egui::Ui) {
-        /// Tags layer rows' keys so they never equal an object row's.
-        const LAYER_ROW: &str = "layer";
-        let mut add_layer = false;
-        let mut delete_layer = false;
-        let mut selected_idx = self.selected_layer;
-        let mut toggles = Vec::new();
+        self.geometry_panel(ui);
+        self.operations_panel(ui);
+        self.bulk_confirm_dialog(ui);
+        self.tag_overflow_popup(ui);
+        self.operation_color_popup(ui);
+    }
 
-        let can_delete = self.engine.doc.layers.len() > 1;
-        let layer_count = self.engine.doc.layers.len();
-        let layer_data: Vec<(usize, String, bool, bool)> = self
-            .engine
-            .doc
-            .layers
-            .iter()
-            .enumerate()
-            .map(|(i, l)| (i, l.name.clone(), l.visible, l.locked))
-            .collect();
-        let selected_layer = self.selected_layer.and_then(|i| {
-            self.engine.doc.layers.get(i).map(|l| {
-                let template = l.members.iter().any(|id| {
-                    self.engine
-                        .doc
-                        .operation_of_shape(*id)
-                        .is_some_and(|op| op.kind == stencilcraft_doc::OperationKind::Guide)
-                });
-                (i, l.name.clone(), template)
-            })
-        });
-        let mut lock_toggles: Vec<(usize, bool)> = Vec::new();
-        let mut move_layer: Option<(usize, usize)> = None;
-        let footer_selected = self.selected_layer;
-        let mut rename: Option<(usize, String)> = None;
-        let mut template: Option<(usize, bool)> = None;
-        // Every shape with its eye (shown) and lock toggles: hidden and locked shapes are left
-        // off the canvas's picking, so this list is where they come back.
-        let shape_rows: Vec<(u64, String, bool, bool)> = self
-            .engine
-            .doc
-            .shapes()
-            .map(|s| {
-                let kind =
-                    match stencilcraft_engine::document::style_of_shape(&self.engine.doc, s.id) {
-                        CutStyle::Cut => "Cut",
-                        CutStyle::Engrave => "Engrave",
+    /// The Geometry panel: `Document.groups` walked recursively, plus the
+    /// derived Unassigned leaf list. Double-click enters a group, click
+    /// (shift/marquee deep-)selects, group/ungroup dispatch GroupCreate /
+    /// GroupUngroup after the UI pass (D-08).
+    pub fn geometry_panel(&mut self, ui: &mut egui::Ui) {
+        use stencilcraft_ui_egui::layers::{self, GeoRow};
+
+        let mut events: Vec<ListEvent<GeoKey>> = Vec::new();
+        // Hammer click: the member shapes the new operation is scoped to.
+        let hammer_click: std::cell::RefCell<Option<(Vec<u64>, egui::Response)>> =
+            std::cell::RefCell::new(None);
+        // Tag "…" click: the shape row whose operation tags overflow.
+        let tag_click: std::cell::RefCell<Option<(u64, egui::Response)>> =
+            std::cell::RefCell::new(None);
+        let mut make_group = false;
+        let mut ungroup = false;
+
+        // Snapshot the document into plain rows first: the UI pass never touches
+        // self.engine.doc, and commands dispatch only after show() returns.
+        let (geo_rows, entered_parent) = {
+            let doc = &self.engine.doc;
+            let rows = layers::build_geometry_rows(doc, &self.open_geo_groups, self.entered_group);
+            let parent = self.entered_group.and_then(|id| parent_group(doc, id));
+            (rows, parent)
+        };
+        let hidden_ops = self.hidden_ops.clone();
+        let doc = &self.engine.doc;
+        let mut row_infos: Vec<RowInfo<GeoKey>> = Vec::with_capacity(geo_rows.len());
+        let mut visuals: Vec<(GeoKey, RowVisual)> = Vec::with_capacity(geo_rows.len());
+        let mut hammer_targets: Vec<(GeoKey, Vec<u64>)> = Vec::new();
+        for row in &geo_rows {
+            match *row {
+                GeoRow::Up => {
+                    row_infos.push(RowInfo::leaf(GeoKey::Up));
+                    visuals.push((
+                        GeoKey::Up,
+                        RowVisual {
+                            label: "..".to_string(),
+                            detail: String::new(),
+                            icon: Some(Icon::Layers),
+                            eye: None,
+                            swatch: None,
+                            dimmed: false,
+                        },
+                    ));
+                }
+                GeoRow::Group { id, depth } => {
+                    let Some(group) = doc.groups.iter().find(|g| g.id == id) else {
+                        continue;
                     };
-                (s.id, format!("#{} {kind}", s.id), !s.hidden, s.locked)
-            })
-            .collect();
-        let mut shape_toggles: Vec<(u64, usize, bool)> = Vec::new();
-        let mut clicked_shape = None;
+                    let label = if group.name.is_empty() {
+                        format!("Group {id}")
+                    } else {
+                        group.name.clone()
+                    };
+                    let members = layers::group_member_shapes(doc, id);
+                    row_infos.push(
+                        RowInfo::group(GeoKey::Group(id), self.open_geo_groups.contains(&id))
+                            .at_depth(depth),
+                    );
+                    visuals.push((
+                        GeoKey::Group(id),
+                        RowVisual {
+                            detail: format!("{} shapes", members.len()),
+                            label,
+                            icon: Some(Icon::Layers),
+                            eye: None,
+                            swatch: None,
+                            dimmed: false,
+                        },
+                    ));
+                    hammer_targets.push((GeoKey::Group(id), members));
+                }
+                GeoRow::Shape { id, depth } => {
+                    push_shape_row(doc, &hidden_ops, &mut row_infos, &mut visuals, id, depth);
+                    hammer_targets.push((GeoKey::Shape(id), vec![id]));
+                }
+                GeoRow::UnassignedShape { id } => {
+                    push_shape_row(doc, &hidden_ops, &mut row_infos, &mut visuals, id, 1);
+                    hammer_targets.push((GeoKey::Shape(id), vec![id]));
+                }
+                GeoRow::UnassignedGroup => {
+                    row_infos.push(RowInfo::group(
+                        GeoKey::Unassigned,
+                        self.open_geo_groups.contains(&layers::UNASSIGNED_GROUP),
+                    ));
+                    visuals.push((
+                        GeoKey::Unassigned,
+                        RowVisual {
+                            label: "Unassigned".to_string(),
+                            detail: String::new(),
+                            icon: Some(Icon::Layers),
+                            eye: None,
+                            swatch: None,
+                            dimmed: false,
+                        },
+                    ));
+                }
+            }
+        }
+        let mut selection = std::mem::take(&mut self.geo_selection);
+        let selected_keys: Vec<GeoKey> = selection.items.clone();
 
-        // The footer's buttons, in the old order; the move buttons only with a selected layer.
-        let mut footer_actions = vec![
-            (
-                FooterAction::new(IconId::new("plus"), "Add Layer"),
-                LayerFooter::Add,
-            ),
-            (
-                FooterAction::new(IconId::new("trash"), "Delete Layer").enabled(can_delete),
-                LayerFooter::Delete,
-            ),
-        ];
-        if let Some(i) = footer_selected {
-            footer_actions.push((
-                FooterAction::new(IconId::new("chevron_up"), "Move Layer Up").enabled(i > 0),
-                LayerFooter::Move(i, i.saturating_sub(1)),
-            ));
-            footer_actions.push((
-                FooterAction::new(IconId::new("chevron_down"), "Move Layer Down")
-                    .enabled(i + 1 < layer_count),
-                LayerFooter::Move(i, i + 1),
+        Panel::new("stencilcraft-geometry-panel")
+            .footer_label("Geometry actions")
+            .footer(|ui| {
+                PanelFooter::show(ui, |ui| {
+                    if ui
+                        .add(
+                            IconButton::new(Icon::Plus, "Group selection")
+                                .enabled(!selected_keys.is_empty()),
+                        )
+                        .clicked()
+                    {
+                        make_group = true;
+                    }
+                    if ui
+                        .add(
+                            IconButton::new(Icon::Trash, "Ungroup selected")
+                                .enabled(!selected_keys.is_empty()),
+                        )
+                        .clicked()
+                    {
+                        ungroup = true;
+                    }
+                });
+            })
+            .show(ui, |ui| {
+                let _ = SectionHeader::new("geometry-tree-header", "Geometry")
+                    .collapsible(false)
+                    .show(ui, |_| {});
+                let out = List::new("geometry-tree", "Geometry", row_infos.as_slice())
+                    .tree(true)
+                    .selection(&mut selection)
+                    .show(ui, |_, &key| {
+                        let visual = visuals.iter().find(|(k, _)| *k == key).map(|(_, v)| v);
+                        let mut row =
+                            ListRow::new(key, visual.map(|v| v.label.clone()).unwrap_or_default());
+                        if let Some(v) = visual {
+                            if !v.detail.is_empty() {
+                                row = row.detail(v.detail.clone());
+                            }
+                            if let Some(icon) = v.icon {
+                                row = row.icon(icon);
+                            }
+                            // Hammer on a geometry node: create an operation scoped to it.
+                            if let Some(members) = hammer_targets
+                                .iter()
+                                .find(|(k, _)| *k == key)
+                                .map(|(_, m)| m.clone())
+                                && !members.is_empty()
+                            {
+                                let hit = &hammer_click;
+                                let label = v.label.clone();
+                                row = row.trailing_item(20.0, move |ui| {
+                                    let btn = ui.add(
+                                        IconButton::new(
+                                            Icon::Settings,
+                                            format!("New operation from {label}"),
+                                        )
+                                        .size(ControlSize::Sm),
+                                    );
+                                    if btn.clicked() {
+                                        *hit.borrow_mut() = Some((members.clone(), btn));
+                                    }
+                                });
+                            }
+                            // Tag "…" overflow on a shape row.
+                            if matches!(key, GeoKey::Shape(_)) {
+                                let hit = &tag_click;
+                                row = row.trailing_item(16.0, move |ui| {
+                                    let btn = ui.add(
+                                        IconButton::new(
+                                            Icon::Settings,
+                                            format!("Operations of {}", v.label),
+                                        )
+                                        .size(ControlSize::Sm),
+                                    );
+                                    if btn.clicked()
+                                        && let GeoKey::Shape(id) = key
+                                    {
+                                        *hit.borrow_mut() = Some((id, btn));
+                                    }
+                                });
+                            }
+                            row = row.selected(selected_keys.contains(&key)).dimmed(v.dimmed);
+                        }
+                        row
+                    });
+                events.extend(out.events);
+            });
+
+        self.geo_selection = selection;
+
+        // Deep-select: a selected group stands for every shape it holds.
+        let shapes = {
+            let doc = &self.engine.doc;
+            shapes_of_geo_selection(doc, &self.geo_selection.items)
+        };
+        if !shapes.is_empty() {
+            self.set_selection(shapes);
+        }
+
+        for ev in events {
+            match ev {
+                ListEvent::Open(change) => match change.row {
+                    GeoKey::Group(id) => {
+                        if change.open {
+                            self.open_geo_groups.insert(id);
+                        } else {
+                            self.open_geo_groups.remove(&id);
+                        }
+                    }
+                    GeoKey::Unassigned => {
+                        if change.open {
+                            self.open_geo_groups.insert(layers::UNASSIGNED_GROUP);
+                        } else {
+                            self.open_geo_groups.remove(&layers::UNASSIGNED_GROUP);
+                        }
+                    }
+                    _ => {}
+                },
+                // Double-click enters a group; on the ".." row it goes back up.
+                ListEvent::Activate(GeoKey::Group(id)) => {
+                    self.entered_group = Some(id);
+                    self.open_geo_groups.insert(id);
+                }
+                ListEvent::Activate(GeoKey::Up) => {
+                    self.entered_group = entered_parent;
+                }
+                _ => {}
+            }
+        }
+
+        if make_group {
+            let doc = &self.engine.doc;
+            let mut ids = Vec::new();
+            let mut groups = Vec::new();
+            for key in &self.geo_selection.items {
+                match key {
+                    GeoKey::Shape(id) => ids.push(*id),
+                    GeoKey::Group(id) => groups.push(*id),
+                    GeoKey::Up | GeoKey::Unassigned => {}
+                }
+            }
+            let _ = doc;
+            if ids.len() + groups.len() >= 2 {
+                let name = format!("Group {}", self.engine.doc.groups.len() + 1);
+                self.run_command(Command::Document(DocumentCommand::GroupCreate {
+                    ids,
+                    groups,
+                    name,
+                }));
+            } else {
+                self.status = "select two or more shapes or groups to group".to_string();
+            }
+        }
+        if ungroup {
+            for key in self.geo_selection.items.clone() {
+                if let GeoKey::Group(id) = key {
+                    self.run_command(Command::Document(DocumentCommand::GroupUngroup { id }));
+                }
+            }
+        }
+        if let Some((members, _anchor)) = hammer_click.into_inner() {
+            self.pending_hammer = Some(members);
+        }
+        if let Some((shape, anchor)) = tag_click.into_inner() {
+            self.tag_popup = Some((shape, anchor));
+            self.tag_popup_open = true;
+        }
+        // The hammer dispatches after show(): one operation scoped to the node.
+        if let Some(members) = self.pending_hammer.take() {
+            let n = self.engine.doc.operations.len() + 1;
+            let cut = operations::OperationPreset::Cut;
+            self.run_command(Command::Document(DocumentCommand::OperationCreate {
+                name: format!("{} {n}", cut.label()),
+                kind: cut.kind(),
+                settings: Default::default(),
+                color: None,
+                icon: Some(cut.icon_name().to_string()),
+                members,
+            }));
+        }
+    }
+
+    /// The Operations panel: `Document.operations` with icon, derived pass
+    /// number, colour swatch, baked profile and member count. The eye is the
+    /// document's visibility; the filter toggle is view-only (D-09).
+    pub fn operations_panel(&mut self, ui: &mut egui::Ui) {
+        use stencilcraft_ui_egui::layers;
+
+        let mut events: Vec<ListEvent<OpKey>> = Vec::new();
+        let swatch_click: std::cell::RefCell<Option<(u64, egui::Response)>> =
+            std::cell::RefCell::new(None);
+        let hammer_click: std::cell::RefCell<Option<(usize, egui::Response)>> =
+            std::cell::RefCell::new(None);
+        let mut bulk: Option<BulkKind> = None;
+
+        let doc = &self.engine.doc;
+        let op_count = doc.operations.len();
+        let mut row_infos: Vec<RowInfo<OpKey>> = Vec::with_capacity(op_count);
+        let mut visuals: Vec<(OpKey, RowVisual)> = Vec::with_capacity(op_count);
+        for (index, op) in doc.operations.iter().enumerate() {
+            let key = OpKey::Op(index);
+            row_infos.push(RowInfo::leaf(key));
+            let mut detail = op.kind_name().to_string();
+            if let Some(n) = layers::pass_number(doc, index) {
+                detail = format!("Pass {n} · {detail}");
+            }
+            detail = format!(
+                "{detail} · {} members · {}% @ {} mm/min",
+                op.members.len(),
+                op.settings.power,
+                op.settings.speed_mm_per_min
+            );
+            visuals.push((
+                key,
+                RowVisual {
+                    label: op.name.clone(),
+                    detail,
+                    icon: Some(operation_icon(op)),
+                    eye: Some(op.visible),
+                    swatch: Some(stencilcraft_ui_egui::operation_swatch_color(op, self.theme)),
+                    dimmed: !op.visible,
+                },
             ));
         }
-        let footer_picks: Vec<LayerFooter> = footer_actions.iter().map(|(_, pick)| *pick).collect();
-        let footer_buttons: Vec<FooterAction> = footer_actions
-            .into_iter()
-            .map(|(action, _)| action)
-            .collect();
-        let mut footer_picked = None;
-        let selected_shapes = self.selected_shapes.clone();
+        let mut selection = std::mem::take(&mut self.op_selection);
+        let selected_keys: Vec<OpKey> = selection.items.clone();
 
-        let _ = Panel::new("Layers")
-            .id_salt("stencilcraft-layers-panel")
-            .footer(|ui, _| {
-                let out = FooterBar::actions(footer_buttons.clone())
-                    .label("Layer actions")
-                    .show_footer(ui);
-                if out.picked.is_some() {
-                    footer_picked = out.picked;
-                }
-            })
-            .show(ui, |ui, _| {
-                // The layer rows: an eye and a lock column, then the name. A click selects the layer.
-                let mut layer_selection = selected_idx.map(Selection::single).unwrap_or_default();
-                let layer_source =
-                    craft_behavior::keyed(&layer_data, |row: &(usize, String, bool, bool)| row.0)
-                        .with_toggled(
-                            |row, column| if *column == EYE_COLUMN { row.2 } else { row.3 },
-                        );
-                let out = List::new("Layers")
-                    .id_salt((LAYER_ROW, "list"))
-                    // Grows to its rows inside the scrolling panel, as before the port.
-                    .natural_height(true)
-                    .selection(Bind::bound(&mut layer_selection))
-                    .columns(toggle_columns())
-                    .show_items(ui, &layer_source, &mut |key, icx| {
-                        let (name, visible, locked) = layer_data
-                            .get(*key)
-                            .map(|row| (row.1.clone(), row.2, row.3))
-                            .unwrap_or_default();
-                        ListRow::new(name)
-                            .cells(icx.cells())
-                            .toggle(ToggleCell::eye(EYE_COLUMN, visible))
-                            .toggle(ToggleCell::lock(LOCK_COLUMN, locked))
-                    });
-                for (key, column, on) in toggle_commits(&out.events) {
-                    if column == EYE_COLUMN {
-                        toggles.push((key, on));
-                    } else {
-                        lock_toggles.push((key, on));
-                    }
-                }
-                if let Some(i) = layer_selection
-                    .lead
-                    .or_else(|| layer_selection.items.first().copied())
-                {
-                    selected_idx = Some(i);
-                }
-                // The selected layer's name and whether it is a guide (shown, never cut).
-                if let Some((i, name, is_template)) = &selected_layer {
-                    // Given, not bound: the name changes through the engine on Commit, as before.
-                    let edit = TextField::new("Layer name", Bind::given(name.clone()))
-                        .id_salt(("layer-name", *i))
-                        .limit(80)
-                        .show(ui);
-                    if let Some(value) = edit.events.committed()
-                        && !value.trim().is_empty()
-                        && value != name
-                    {
-                        rename = Some((*i, value.trim().to_string()));
-                    }
-                    let mut guide = *is_template;
-                    let _ = Checkbox::new(Bind::bound(&mut guide))
-                        .label("Guide layer (shown, never cut)")
-                        .id_salt(("layer-guide", *i))
-                        .show(ui);
-                    if guide != *is_template {
-                        template = Some((*i, guide));
-                    }
-                }
-                let _ = Section::new("Objects")
-                    .id_salt("layers-objects")
-                    .show(ui, |ui, _| {
-                        let mut shape_selection = Selection::new(
-                            selected_shapes.clone(),
-                            selected_shapes.first().copied(),
-                            selected_shapes.first().copied(),
-                        );
-                        let before = shape_selection.clone();
-                        let source = craft_behavior::keyed(
-                            &shape_rows,
-                            |row: &(u64, String, bool, bool)| row.0,
-                        )
-                        .with_toggled(|row, column| {
-                            if *column == EYE_COLUMN { row.2 } else { row.3 }
-                        });
-                        let out = List::new("Objects")
-                            .id_salt("layers-objects-list")
-                            // Grows to its rows inside the scrolling panel, as before the port.
-                            .natural_height(true)
-                            .selection(Bind::bound(&mut shape_selection))
-                            .columns(toggle_columns())
-                            .show_items(ui, &source, &mut |key, icx| {
-                                let (label, shown, locked) = shape_rows
-                                    .iter()
-                                    .find(|row| row.0 == *key)
-                                    .map(|row| (row.1.clone(), row.2, row.3))
-                                    .unwrap_or_default();
-                                let row = ListRow::new(label)
-                                    .icon(IconSpec::svg(IconId::new("spline")))
-                                    .cells(icx.cells())
-                                    .toggle(ToggleCell::eye(EYE_COLUMN, shown))
-                                    .toggle(ToggleCell::lock(LOCK_COLUMN, locked));
-                                if shown { row } else { row.ink(RowInk::Dimmed) }
-                            });
-                        for (key, column, on) in toggle_commits(&out.events) {
-                            shape_toggles.push((key, usize::from(column != EYE_COLUMN), on));
+        Panel::new("stencilcraft-operations-panel")
+            .footer_label("Operation actions")
+            .footer(|ui| {
+                PanelFooter::show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for kind in [
+                            BulkKind::ByColour,
+                            BulkKind::AllSelected,
+                            BulkKind::EachSelected,
+                        ] {
+                            if ui
+                                .add(Button::new(kind.label()).size(ControlSize::Sm))
+                                .clicked()
+                            {
+                                bulk = Some(kind);
+                            }
                         }
-                        if shape_selection != before
-                            && let Some(id) = shape_selection
-                                .lead
-                                .or_else(|| shape_selection.items.first().copied())
-                        {
-                            clicked_shape = Some(id);
+                    });
+                });
+            })
+            .show(ui, |ui| {
+                let _ = SectionHeader::new("operations-list-header", "Operations")
+                    .collapsible(false)
+                    .show(ui, |_| {});
+                let out = List::new("operations-list", "Operations", row_infos.as_slice())
+                    .tree(true)
+                    .selection(&mut selection)
+                    .show(ui, |_, &key| {
+                        let visual = visuals.iter().find(|(k, _)| *k == key).map(|(_, v)| v);
+                        let mut row =
+                            ListRow::new(key, visual.map(|v| v.label.clone()).unwrap_or_default());
+                        if let Some(v) = visual {
+                            if !v.detail.is_empty() {
+                                row = row.detail(v.detail.clone());
+                            }
+                            if let Some(icon) = v.icon {
+                                row = row.icon(icon);
+                            }
+                            if let Some(on) = v.eye {
+                                row = row.toggle(ToggleColumn::eye(
+                                    format!("Visibility {}", v.label),
+                                    on,
+                                ));
+                            }
+                            // View-only filter toggle (second column): hides the operation's
+                            // shapes in the geometry panel without touching the document.
+                            if let OpKey::Op(index) = key
+                                && let Some(op) = doc.operations.get(index)
+                            {
+                                let filtered = self.hidden_ops.contains(&op.id);
+                                row = row.toggle(ToggleColumn::new(
+                                    format!("Filter {}", v.label),
+                                    Icon::Eye,
+                                    Icon::EyeOff,
+                                    !filtered,
+                                ));
+                            }
+                            // Colour swatch: opens the colour picker for this operation.
+                            if let (Some(col), OpKey::Op(index)) = (v.swatch, key)
+                                && let Some(op) = doc.operations.get(index)
+                            {
+                                let hit = &swatch_click;
+                                row = row.trailing_item(16.0, move |ui| {
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        egui::vec2(12.0, 12.0),
+                                        egui::Sense::click(),
+                                    );
+                                    ui.painter().rect_filled(rect, 2.0, col);
+                                    if resp.clicked() {
+                                        *hit.borrow_mut() = Some((op.id, resp.clone()));
+                                    }
+                                });
+                            }
+                            // Hammer on an operation row: a new pass over the same members.
+                            {
+                                let OpKey::Op(index) = key;
+                                let hit = &hammer_click;
+                                let label = v.label.clone();
+                                row = row.trailing_item(20.0, move |ui| {
+                                    let btn = ui.add(
+                                        IconButton::new(
+                                            Icon::Settings,
+                                            format!("New operation from {label}"),
+                                        )
+                                        .size(ControlSize::Sm),
+                                    );
+                                    if btn.clicked() {
+                                        *hit.borrow_mut() = Some((index, btn));
+                                    }
+                                });
+                            }
+                            row = row.selected(selected_keys.contains(&key)).dimmed(v.dimmed);
+                        }
+                        row
+                    });
+                events.extend(out.events);
+            });
+
+        self.op_selection = selection;
+
+        for ev in events {
+            if let ListEvent::Row(RowEvent::Toggle(
+                EditEvent::Commit { value, .. } | EditEvent::Set { value, .. },
+            )) = ev
+            {
+                let OpKey::Op(index) = value.row;
+                if let Some(op) = self.engine.doc.operations.get(index) {
+                    if value.column == 0 {
+                        self.run_command(Command::Document(DocumentCommand::OperationSetVisible {
+                            id: op.id,
+                            visible: value.on,
+                        }));
+                    } else if value.column == 1 {
+                        // View-only filter: never persisted into the document.
+                        if value.on {
+                            self.hidden_ops.remove(&op.id);
+                        } else {
+                            self.hidden_ops.insert(op.id);
                         }
                     });
             });
@@ -5475,58 +6013,250 @@ impl StencilApp {
                     ids: vec![id],
                     hidden: !on,
                 }
-            } else {
-                Command::ShapesSetLocked {
-                    ids: vec![id],
-                    locked: on,
-                }
-            });
-            self.retain_valid_selection();
+            }
         }
-        if let Some(id) = clicked_shape {
-            self.set_selection([id]);
+        if let Some((id, anchor)) = swatch_click.into_inner() {
+            self.color_popup_value = self
+                .engine
+                .doc
+                .operations
+                .iter()
+                .find(|op| op.id == id)
+                .map(|op| stencilcraft_ui_egui::operation_swatch_color(op, self.theme))
+                .unwrap_or(egui::Color32::WHITE);
+            self.color_popup_dirty = false;
+            self.color_popup = Some((id, anchor));
         }
+        if let Some((index, _anchor)) = hammer_click.into_inner()
+            && let Some(op) = self.engine.doc.operations.get(index).cloned()
+        {
+            let n = self.engine.doc.operations.len() + 1;
+            self.run_command(Command::Document(DocumentCommand::OperationCreate {
+                name: format!("{} {n}", operation_label(&op)),
+                kind: op.kind,
+                settings: op.settings.clone(),
+                color: None,
+                icon: op.icon.clone(),
+                members: op.members.clone(),
+            }));
+        }
+        if let Some(kind) = bulk {
+            self.request_bulk(kind);
+        }
+    }
 
-        self.selected_layer = selected_idx;
-        if add_layer {
-            self.run_command(Command::LayerAdd {
-                name: format!("Layer {}", self.engine.doc.layers.len() + 1),
-                operation: None,
-            });
-            self.selected_layer = Some(self.engine.doc.layers.len() - 1);
+    /// Bulk "new operation" actions: confirm first when the affected shape
+    /// count exceeds `UserPrefs.bulk_confirm_threshold` (D-07).
+    fn request_bulk(&mut self, kind: BulkKind) {
+        let shapes = self.selected_shapes.clone();
+        if shapes.is_empty() {
+            self.status = "select shapes first".to_string();
+            return;
         }
-        if delete_layer && let Some(idx) = self.selected_layer {
-            self.run_command(Command::LayerRemove { index: idx });
-            self.selected_layer = Some(idx.saturating_sub(1));
+        if shapes.len() as u32 > self.prefs.bulk_confirm_threshold {
+            self.pending_bulk = Some(PendingBulk { kind, shapes });
+        } else {
+            self.run_bulk(kind, &shapes);
         }
-        for (idx, vis) in toggles {
-            self.run_command(Command::LayerSetVisible {
-                index: idx,
-                visible: vis,
-            });
-        }
-        for (index, locked) in lock_toggles {
-            self.run_command(Command::Document(DocumentCommand::LayerSetLocked {
-                index,
-                locked,
-            }));
-            self.retain_valid_selection();
-        }
-        if let Some((index, name)) = rename {
-            self.run_command(Command::Document(DocumentCommand::LayerRename {
-                index,
+    }
+
+    fn run_bulk(&mut self, kind: BulkKind, shapes: &[u64]) {
+        let plans = kind.plan(&self.engine.doc, shapes);
+        for (name, color, members) in plans {
+            self.run_command(Command::Document(DocumentCommand::OperationCreate {
                 name,
+                kind: stencilcraft_doc::OperationKind::Cut,
+                settings: Default::default(),
+                color,
+                icon: Some(operations::OperationPreset::Cut.icon_name().to_string()),
+                members,
             }));
         }
-        if let Some((index, on)) = template {
-            self.run_command(Command::Document(DocumentCommand::LayerSetTemplate {
-                index,
-                template: on,
-            }));
+        self.status = format!(
+            "created {} operation(s)",
+            kind.plan(&self.engine.doc, shapes).len()
+        );
+    }
+
+    /// The confirm gate for bulk creation over the threshold: "Create N
+    /// operations? Continue?" (D-07).
+    fn bulk_confirm_dialog(&mut self, ui: &mut egui::Ui) {
+        let Some(pending) = self.pending_bulk.clone() else {
+            return;
+        };
+        let n = pending.kind.plan(&self.engine.doc, &pending.shapes).len();
+        let count = pending.shapes.len();
+        let shown = Dialog::new("bulk-confirm", format!("Create {n} operations?"))
+            .footer(Footer::standard().ok("Continue").cancel("Cancel"))
+            .show(ui.ctx(), &mut self.bulk_dialog, &mut (), |ui, ()| {
+                ui.add(
+                    Text::new(format!(
+                        "Create {n} operations over {count} shapes? Continue?"
+                    ))
+                    .content(Content::Muted),
+                );
+            });
+        if shown.outcome == Some(Outcome::Ok) {
+            let kind = pending.kind;
+            let shapes = pending.shapes.clone();
+            self.pending_bulk = None;
+            self.run_bulk(kind, &shapes);
+        } else if shown.closed {
+            self.pending_bulk = None;
         }
-        if let Some((from, to)) = move_layer {
-            self.run_command(Command::Document(DocumentCommand::LayerMove { from, to }));
-            self.selected_layer = Some(to);
+    }
+
+    /// The operation-tag overflow menu on a geometry row: remove membership,
+    /// toggle visibility, select members (D-09).
+    fn tag_overflow_popup(&mut self, ui: &mut egui::Ui) {
+        use stencilcraft_ui_egui::layers;
+        let Some((shape, anchor)) = self.tag_popup.clone() else {
+            return;
+        };
+        let open_cmd = self
+            .tag_popup_open
+            .then_some(egui::SetOpenCommand::Bool(true));
+        self.tag_popup_open = false;
+        #[derive(Clone, Copy, PartialEq)]
+        enum TagAction {
+            Remove(u64),
+            ToggleVisible(u64),
+            SelectMembers(u64),
+            Filter(u64),
+            Unfilter(u64),
+        }
+        let doc = &self.engine.doc;
+        let tags = layers::operation_tags(doc, shape);
+        let entries: Vec<MenuEntry<TagAction>> = tags
+            .iter()
+            .filter_map(|i| doc.operations.get(*i))
+            .flat_map(|op| {
+                // The operation's name: ids are canonical, the name is unique per document.
+                let name = &op.name;
+                let filtered = self.hidden_ops.contains(&op.id);
+                [
+                    MenuItem::new(
+                        format!("Remove #{shape} from {name}"),
+                        TagAction::Remove(op.id),
+                    )
+                    .into(),
+                    MenuItem::new(
+                        format!("{} {name}", if op.visible { "Hide" } else { "Show" }),
+                        TagAction::ToggleVisible(op.id),
+                    )
+                    .into(),
+                    MenuItem::new(
+                        format!("Select members of {name}"),
+                        TagAction::SelectMembers(op.id),
+                    )
+                    .into(),
+                    // View-only filter, never persisted into the document (D-09).
+                    MenuItem::new(
+                        format!(
+                            "{} {name} from the geometry view",
+                            if filtered { "Show" } else { "Hide" }
+                        ),
+                        if filtered {
+                            TagAction::Unfilter(op.id)
+                        } else {
+                            TagAction::Filter(op.id)
+                        },
+                    )
+                    .into(),
+                ]
+            })
+            .collect();
+        let shown = Menu::new(&entries).show(ui, egui::Popup::menu(&anchor).open_memory(open_cmd));
+        if let Some(action) = shown.chosen {
+            match action {
+                TagAction::Remove(op_id) => {
+                    self.run_command(Command::Document(DocumentCommand::OperationRemoveMembers {
+                        id: op_id,
+                        ids: vec![shape],
+                    }));
+                }
+                TagAction::ToggleVisible(op_id) => {
+                    let visible = self
+                        .engine
+                        .doc
+                        .operations
+                        .iter()
+                        .find(|op| op.id == op_id)
+                        .is_some_and(|op| !op.visible);
+                    self.run_command(Command::Document(DocumentCommand::OperationSetVisible {
+                        id: op_id,
+                        visible,
+                    }));
+                }
+                TagAction::SelectMembers(op_id) => {
+                    let members = self
+                        .engine
+                        .doc
+                        .operations
+                        .iter()
+                        .find(|op| op.id == op_id)
+                        .map(|op| op.members.clone())
+                        .unwrap_or_default();
+                    self.set_selection(members);
+                }
+                TagAction::Filter(op_id) => {
+                    self.hidden_ops.insert(op_id);
+                }
+                TagAction::Unfilter(op_id) => {
+                    self.hidden_ops.remove(&op_id);
+                }
+            }
+            self.tag_popup = None;
+        } else if shown.open {
+            self.tag_popup = Some((shape, anchor));
+        } else {
+            self.tag_popup = None;
+        }
+    }
+
+    /// The colour-picker popup for an operation row (UI-05); the picked colour
+    /// is canonicalised and dispatched as OperationSetColor when it closes.
+    fn operation_color_popup(&mut self, _ui: &mut egui::Ui) {
+        let Some((id, anchor)) = self.color_popup.clone() else {
+            return;
+        };
+        let mut clear = false;
+        let shown = egui::Popup::menu(&anchor).show(|ui| {
+            let name = self
+                .engine
+                .doc
+                .operations
+                .iter()
+                .find(|op| op.id == id)
+                .map(|op| op.name.clone())
+                .unwrap_or_else(|| "operation".to_string());
+            ui.label(format!("Colour of {name}"));
+            let resp = ui.color_edit_button_srgba(&mut self.color_popup_value);
+            if resp.changed() {
+                self.color_popup_dirty = true;
+            }
+            if ui.button("Clear colour").clicked() {
+                clear = true;
+            }
+        });
+        if clear {
+            self.run_command(Command::Document(DocumentCommand::OperationSetColor {
+                id,
+                color: None,
+            }));
+            self.color_popup = None;
+        } else if shown.is_some() {
+            self.color_popup = Some((id, anchor));
+        } else {
+            if self.color_popup_dirty {
+                let c = self.color_popup_value;
+                let hex = stencilcraft_doc::canvas::format_hex_color([c.r(), c.g(), c.b()]);
+                self.run_command(Command::Document(DocumentCommand::OperationSetColor {
+                    id,
+                    color: Some(hex),
+                }));
+            }
+            self.color_popup = None;
         }
     }
 
@@ -5597,6 +6327,31 @@ impl StencilApp {
     }
 
     pub fn inspector(&mut self, ui: &mut egui::Ui) {
+        // UI-07: the effective operation of the current selection, read-only —
+        // the first operation in pass order containing the first selected shape,
+        // or "Unassigned" when it has none.
+        let doc = &self.engine.doc;
+        let effective: Option<(Option<stencilcraft_doc::Operation>, String)> = self
+            .selected_shapes
+            .first()
+            .copied()
+            .map(|id| match doc.operation_of_shape(id) {
+                Some(op) => (Some(op.clone()), op.name.clone()),
+                None => (None, "Unassigned".to_string()),
+            });
+        if let Some((op, source)) = effective {
+            let op_text = op.as_ref().map(operation_label).unwrap_or("—".to_string());
+            let _ = SectionHeader::new("inspector-operation", "Operation").show(ui, |ui| {
+                PropertyGroup::new("inspector-operation-group").show(ui, |ui| {
+                    PropertyRow::word("Operation").show(ui, |ui, _| {
+                        ui.add(Text::new(op_text).content(Content::Muted))
+                    });
+                    PropertyRow::word("Source").show(ui, |ui, _| {
+                        ui.add(Text::new(source).content(Content::Muted))
+                    });
+                });
+            });
+        }
         let mat_entries: Vec<Entry<stencilcraft_machine::Mat>> = MAT_CHOICES
             .iter()
             .map(|(mat, label)| Entry::new(*mat, *label))
@@ -12107,5 +12862,390 @@ mod tests {
             crate::framework::before_input(&ctx, stencilcraft_ui_egui::ColorTheme::Dark);
             assert!(!ctx.global_style().right_to_left);
         }
+    }
+}
+
+// End-to-end tests over the real geometry + operations panels: the "Playwright for
+// StencilCraft" harness.
+//
+// `craft_ui::testing` (the sibling craft-libs crates' harness) is built on
+// `egui_kittest`; this module uses the same engine against this app: boot a
+// headless `StencilApp`, mount the real `layers_panel`, drive widgets by their
+// accessibility labels, and assert on BOTH sides of the wire — the engine
+// document (backend) and the accessibility tree the user sees (frontend) — with
+// no screenshots.
+#[cfg(test)]
+mod ui_e2e {
+    use super::*;
+    use eframe::egui;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    use stencilcraft_ui_egui::layers::UNASSIGNED_GROUP;
+
+    type App = Harness<'static, StencilApp>;
+
+    /// Boot the app with the layers panel (geometry + operations) mounted as the
+    /// only surface. Tall enough that both lists are inside the viewport.
+    fn boot() -> App {
+        let app = StencilApp::new(None);
+        let mut h = Harness::builder()
+            .with_size([680.0, 800.0])
+            .with_step_dt(0.05)
+            .with_max_steps(40)
+            .with_context_setup(|ctx| {
+                craft_ui::theme::install(
+                    ctx,
+                    &stencilcraft_ui_egui::theme_base(stencilcraft_ui_egui::ColorTheme::Light),
+                );
+            })
+            .build_ui_state(
+                |ui, app: &mut StencilApp| {
+                    egui::ScrollArea::vertical().show(ui, |ui| app.layers_panel(ui));
+                },
+                app,
+            );
+        h.run();
+        h
+    }
+
+    fn click(h: &mut App, label: &str) {
+        h.get_by_label(label).click();
+        h.run();
+    }
+
+    /// Menu entries expose both the host `MenuItem` node and its inner button;
+    /// click the `MenuItem` so a label shared with a row button is unambiguous.
+    fn click_menu(h: &mut App, label: &str) {
+        h.get_by_role_and_label(egui::accesskit::Role::MenuItem, label)
+            .click();
+        h.run();
+    }
+
+    /// A raw pointer click at `pos` — list rows and toggle cells only sense real
+    /// pointer press/release frames, which `Node::click` does not produce.
+    fn raw_click(h: &mut App, pos: egui::Pos2) {
+        h.event(egui::Event::PointerMoved(pos));
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run();
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run();
+    }
+
+    /// Click a list row or toggle cell by its accessible label.
+    fn raw_click_label(h: &mut App, label: &str) {
+        let pos = h.get_by_label(label).rect().center();
+        raw_click(h, pos);
+    }
+
+    /// `query_by_label` panics on multiple matches, so presence checks go through
+    /// `query_all`.
+    fn has(h: &App, label: &str) -> bool {
+        h.query_all_by_label(label).next().is_some()
+    }
+
+    /// Rows are `TreeItem` nodes whose accessible name contains the label.
+    fn is_row(n: &egui_kittest::Node<'_>, matches: impl Fn(&str) -> bool) -> bool {
+        let node = n.accesskit_node();
+        node.role() == egui::accesskit::Role::TreeItem && node.label().is_some_and(|l| matches(&l))
+    }
+
+    fn has_row_containing(h: &App, needle: &str) -> bool {
+        h.query_all_by_label_contains(needle)
+            .any(|n| is_row(&n, |l| l.contains(needle)))
+    }
+
+    /// A nested fixture through the public command surface: three rects (the
+    /// engine's `shape.add-rect` also ensures one Cut operation over them), an
+    /// "inner" group over shapes 1-2, an "outer" group over inner + shape 3.
+    fn add_nested_fixture(app: &mut StencilApp) {
+        for (x, y) in [(5.0, 5.0), (20.0, 5.0), (40.0, 5.0)] {
+            app.run_command(Command::ShapeAddRect {
+                x,
+                y,
+                width: 10.0,
+                height: 10.0,
+            });
+        }
+        let inner = match app
+            .engine
+            .run(Command::Document(DocumentCommand::GroupCreate {
+                ids: vec![1, 2],
+                groups: vec![],
+                name: "inner".to_string(),
+            }))
+            .expect("group.create inner")
+        {
+            stencilcraft_engine::Effect::Document(
+                stencilcraft_engine::document::DocumentEffect::GroupCreated { id },
+            ) => id,
+            other => panic!("expected GroupCreated, got {other:?}"),
+        };
+        let _outer = app
+            .engine
+            .run(Command::Document(DocumentCommand::GroupCreate {
+                ids: vec![3],
+                groups: vec![inner],
+                name: "outer".to_string(),
+            }))
+            .expect("group.create outer");
+    }
+
+    /// Expand every group so the nested rows are on screen.
+    fn expand_all(app: &mut StencilApp) {
+        app.open_geo_groups = app
+            .engine
+            .doc
+            .groups
+            .iter()
+            .map(|g| g.id)
+            .chain([UNASSIGNED_GROUP])
+            .collect();
+    }
+
+    #[test]
+    fn nested_fixture_shows_groups_in_the_geometry_panel() {
+        let mut h = boot();
+        add_nested_fixture(h.state_mut());
+        expand_all(h.state_mut());
+        h.run();
+
+        assert!(
+            has_row_containing(&h, "outer"),
+            "outer group row is on screen"
+        );
+        assert!(
+            has_row_containing(&h, "inner"),
+            "nested group row is on screen"
+        );
+        assert!(
+            has_row_containing(&h, "#1"),
+            "member shape row is on screen"
+        );
+        assert!(
+            has_row_containing(&h, "Unassigned"),
+            "the Unassigned leaf is on screen"
+        );
+        // Groups live only in Document.groups — never as layers or operations.
+        assert_eq!(h.state().engine.doc.groups.len(), 2);
+    }
+
+    #[test]
+    fn clicking_a_shape_row_deep_selects_it_on_the_canvas() {
+        let mut h = boot();
+        add_nested_fixture(h.state_mut());
+        expand_all(h.state_mut());
+        h.run();
+
+        raw_click_label(&mut h, "#2, #1");
+        assert_eq!(
+            h.state().selected_shapes,
+            vec![2],
+            "click selects the shape"
+        );
+
+        // Clicking a group row deep-selects every shape it holds.
+        raw_click_label(&mut h, "inner, 2 shapes");
+        let mut selected = h.state().selected_shapes.clone();
+        selected.sort_unstable();
+        assert_eq!(
+            selected,
+            vec![1, 2],
+            "a group click deep-selects its members"
+        );
+    }
+
+    #[test]
+    fn hammer_on_a_geometry_row_creates_an_operation_with_membership() {
+        let mut h = boot();
+        add_nested_fixture(h.state_mut());
+        expand_all(h.state_mut());
+        h.run();
+        let before = h.state().engine.doc.operations.len();
+
+        // Hammer on the outer group: an operation scoped to every member shape.
+        click(&mut h, "New operation from outer");
+
+        let doc = &h.state().engine.doc;
+        assert_eq!(
+            doc.operations.len(),
+            before + 1,
+            "one operation was created"
+        );
+        let op = doc.operations.last().expect("the new operation");
+        assert_eq!(op.kind, stencilcraft_doc::OperationKind::Cut);
+        let mut members = op.members.clone();
+        members.sort_unstable();
+        assert_eq!(
+            members,
+            vec![1, 2, 3],
+            "membership landed on the group's shapes"
+        );
+        assert!(
+            has_row_containing(&h, &op.name),
+            "the operation row is on screen"
+        );
+        assert!(
+            has_row_containing(&h, "Pass 2"),
+            "the derived pass badge renumbers after the auto cut pass"
+        );
+        // The geometry rows now carry the tag chip of the new operation.
+        assert!(
+            has_row_containing(&h, "#3, #1 #2"),
+            "shape rows show their operation tags"
+        );
+    }
+
+    #[test]
+    fn bulk_over_threshold_asks_first_and_continues() {
+        let mut h = boot();
+        add_nested_fixture(h.state_mut());
+        h.state_mut().prefs.bulk_confirm_threshold = 2;
+        h.state_mut().set_selection([1, 2, 3]);
+        h.run();
+        let before = h.state().engine.doc.operations.len();
+
+        click(&mut h, "New operation: each selected");
+
+        // 3 shapes > threshold 2: the confirm gate is up, nothing created yet.
+        assert!(
+            has(&h, "Create 3 operations?"),
+            "the confirm dialog is on screen"
+        );
+        assert_eq!(
+            h.state().engine.doc.operations.len(),
+            before,
+            "nothing created yet"
+        );
+
+        click(&mut h, "Continue");
+
+        let ops = &h.state().engine.doc.operations;
+        assert_eq!(
+            ops.len(),
+            before + 3,
+            "each selected shape got its own operation"
+        );
+        assert_eq!(ops[before].members, vec![1]);
+        assert_eq!(ops[before + 1].members, vec![2]);
+        assert_eq!(ops[before + 2].members, vec![3]);
+    }
+
+    #[test]
+    fn bulk_under_threshold_creates_without_asking() {
+        let mut h = boot();
+        add_nested_fixture(h.state_mut());
+        h.state_mut().set_selection([1, 2]);
+        h.run();
+        let before = h.state().engine.doc.operations.len();
+
+        click(&mut h, "New operation: all selected");
+
+        assert!(
+            !has(&h, "operations?"),
+            "no confirm gate under the threshold"
+        );
+        let ops = &h.state().engine.doc.operations;
+        assert_eq!(ops.len(), before + 1);
+        assert_eq!(ops.last().expect("new op").members, vec![1, 2]);
+    }
+
+    #[test]
+    fn view_only_filter_hides_geometry_assigned_to_the_filtered_operation() {
+        let mut h = boot();
+        // Two rects, both unassigned (no groups): the auto cut pass covers them.
+        for (x, y) in [(5.0, 5.0), (20.0, 5.0)] {
+            h.state_mut().run_command(Command::ShapeAddRect {
+                x,
+                y,
+                width: 10.0,
+                height: 10.0,
+            });
+        }
+        h.state_mut().open_geo_groups.insert(UNASSIGNED_GROUP);
+        h.run();
+        assert!(has_row_containing(&h, "#1, #1"));
+        assert!(has_row_containing(&h, "#2, #1"));
+
+        // A second operation over shape #1 only, via the row hammer.
+        click(&mut h, "New operation from #1");
+        assert_eq!(h.state().engine.doc.operations.len(), 2);
+        let cut_name = h.state().engine.doc.operations[0].name.clone();
+
+        // Filter the auto cut operation out of the geometry view through the tag
+        // overflow menu: #2's only operation is filtered, so its row hides; #1
+        // still runs in the hammered pass and stays.
+        click(&mut h, "Operations of #1");
+        click_menu(&mut h, &format!("Hide {cut_name} from the geometry view"));
+
+        // "#2, #1" is shape #2's row label (label + its only tag chip); row #1's
+        // label "#1, #1 #2" must not match it.
+        assert!(
+            !has_row_containing(&h, "#2, #1"),
+            "the shape whose only operation is filtered out is hidden"
+        );
+        assert!(
+            has_row_containing(&h, "#1, #1 #2"),
+            "the shape with another operation stays"
+        );
+        // The filter is view-only: the document is untouched.
+        assert_eq!(h.state().engine.doc.operations.len(), 2);
+        assert!(h.state().engine.doc.operations[0].visible);
+        assert_eq!(h.state().engine.doc.operations[0].members.len(), 2);
+
+        click(&mut h, "Operations of #1");
+        click_menu(&mut h, &format!("Show {cut_name} from the geometry view"));
+        assert!(
+            has_row_containing(&h, "#2, #1"),
+            "unfiltering shows the shape again"
+        );
+    }
+
+    #[test]
+    fn group_and_ungroup_dispatch_engine_commands() {
+        let mut h = boot();
+        add_nested_fixture(h.state_mut());
+        h.state_mut().geo_selection = Selection::only(GeoKey::Group(2));
+        h.run();
+
+        click(&mut h, "Ungroup selected");
+
+        let doc = &h.state().engine.doc;
+        assert!(
+            doc.groups.iter().all(|g| g.id != 2),
+            "inner group was dissolved through GroupUngroup"
+        );
+        assert_eq!(doc.groups.len(), 1);
+    }
+
+    #[test]
+    fn tag_overflow_removes_membership() {
+        let mut h = boot();
+        add_nested_fixture(h.state_mut());
+        expand_all(h.state_mut());
+        h.run();
+        click(&mut h, "New operation from outer");
+        let op = h.state().engine.doc.operations.last().expect("op").clone();
+
+        click(&mut h, "Operations of #1");
+        click_menu(&mut h, &format!("Remove #1 from {}", op.name));
+
+        let doc = &h.state().engine.doc;
+        let mut members = doc.operations.last().unwrap().members.clone();
+        members.sort_unstable();
+        assert_eq!(
+            members,
+            vec![2, 3],
+            "membership removed via the overflow menu"
+        );
     }
 }
