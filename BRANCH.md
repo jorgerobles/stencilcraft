@@ -1,7 +1,9 @@
 # Branch link
 
-- Code branch: `feature/operations-first`
 - Planning branch: `feature/operations-first-planning`
-- Pull request: https://github.com/dylanmtaylor/stencilcraft/pull/143
+- Core branch: `feature/operations-core`
+- UI branch: `feature/operations-ui`
+- Integration/dev branch: `feature/operations-integration`
+- Old full-code PR: https://github.com/dylanmtaylor/stencilcraft/pull/143 (superseded)
 
-This branch is an orphan branch. It contains only `.planning/`; the code branch ignores `.planning/`.
+This branch is an orphan branch. Its planning files live at the branch root. Code branches ignore `.planning/`; the planning worktree is `worktrees/stencilcraft-dev/.planning`.
