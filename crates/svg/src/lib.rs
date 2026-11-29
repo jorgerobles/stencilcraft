@@ -800,10 +800,8 @@ fn walk_node(
     // The node's own declarations decide whether it *declares* a production kind
     // (a hint); everything else inherits down the tree.
     let mut own: HashMap<String, String> = HashMap::new();
-    for key in ["data-kind"] {
-        if let Some(value) = node.attribute(key) {
-            own.insert(key.to_string(), value.to_string());
-        }
+    if let Some(value) = node.attribute("data-kind") {
+        own.insert("data-kind".to_string(), value.to_string());
     }
     if let Some(inline) = node.attribute("style") {
         for declaration in inline.split(';') {

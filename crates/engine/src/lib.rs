@@ -1803,8 +1803,10 @@ impl Engine {
             } => {
                 const NAME: &str = "image.erase-colour";
                 let image = self.doc.get_image(id).ok_or_else(|| no_image(NAME, id))?;
-                if !(x_mm.is_finite() && y_mm.is_finite())
-                    || !(image.width_mm > 0.0 && image.height_mm > 0.0)
+                if !(x_mm.is_finite()
+                    && y_mm.is_finite()
+                    && image.width_mm > 0.0
+                    && image.height_mm > 0.0)
                 {
                     return Err(EngineError::Invalid(format!(
                         "{NAME}: the point and the image must be finite"
