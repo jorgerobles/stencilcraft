@@ -2,7 +2,8 @@
 //! Presets carry `OperationKind`s and default settings; the hammer turns one
 //! into a first-class `Document.operations` entry through `OperationCreate`.
 
-use craft_ui::icons::Icon;
+use craft_behavior::IconId;
+use eframe::egui;
 use stencilcraft_doc::OperationKind;
 
 /// One built-in operation preset.
@@ -27,13 +28,8 @@ impl OperationPreset {
         }
     }
 
-    pub fn icon(self) -> Icon {
-        match self {
-            Self::Cut => Icon::Scissors,
-            Self::Engrave => Icon::Flame,
-            Self::Score => Icon::Spline,
-            Self::Guide => Icon::Ruler,
-        }
+    pub fn icon(self) -> IconId {
+        IconId::new(self.icon_name())
     }
 
     /// The first-class operation kind a new operation gets from this preset.
@@ -86,4 +82,181 @@ mod tests {
             assert!(!preset.icon_name().is_empty());
         }
     }
+}
+
+/// A reusable operation preset: a kind plus its settings, stored in the app
+/// preferences so it works in every document (OP-03).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Profile {
+    /// Stable identity for the library (dedupe, import and future links).
+    #[serde(default)]
+    pub id: u64,
+    pub name: String,
+    pub kind: stencilcraft_doc::OperationKind,
+    pub settings: stencilcraft_doc::OperationSettings,
+    /// `#rrggbb`; linked operations show it as their swatch colour.
+    #[serde(default)]
+    pub color: String,
+}
+
+impl Profile {
+    pub fn new(
+        id: u64,
+        name: impl Into<String>,
+        kind: stencilcraft_doc::OperationKind,
+        color: impl Into<String>,
+    ) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            kind,
+            settings: stencilcraft_doc::OperationSettings::default(),
+            color: color.into(),
+        }
+    }
+
+    /// The parameter summary shown under the profile name.
+    pub fn summary(&self) -> String {
+        let s = &self.settings;
+        format!(
+            "{}% · {} mm/min · {}× · focus {} · kerf {}",
+            s.power, s.speed_mm_per_min, s.passes, s.focus_mm, s.kerf_mm
+        )
+    }
+}
+
+/// The built-in operation profiles (OP-03): a base kind and the settings a
+/// freshly created operation of that kind carries. `Guide` is canvas-only and
+/// has no profile.
+pub const BASE_PROFILES: [(u64, stencilcraft_doc::OperationKind, &str, &str); 3] = [
+    (1, stencilcraft_doc::OperationKind::Cut, "Cut", "#e5484d"),
+    (
+        2,
+        stencilcraft_doc::OperationKind::Score,
+        "Score",
+        "#f5a524",
+    ),
+    (
+        3,
+        stencilcraft_doc::OperationKind::Engrave,
+        "Engrave",
+        "#30a46c",
+    ),
+];
+
+/// The identity of a profile's kind+settings, used to dedupe extraction and to
+/// derive operation links. `f64` rules out `Hash`, so serialize instead.
+pub fn profile_key(
+    kind: stencilcraft_doc::OperationKind,
+    settings: &stencilcraft_doc::OperationSettings,
+) -> String {
+    serde_json::to_string(&(kind, settings)).unwrap_or_default()
+}
+
+/// Extract a profile from every operation whose kind+settings are not already
+/// in the library. Returns how many were added; a name taken by an existing
+/// profile falls back to `Perfil (N)`.
+pub fn extract_profiles(profiles: &mut Vec<Profile>, ops: &[stencilcraft_doc::Operation]) -> usize {
+    let mut added = 0;
+    for op in ops {
+        if op.kind == stencilcraft_doc::OperationKind::Guide {
+            continue;
+        }
+        let key = profile_key(op.kind, &op.settings);
+        if profiles
+            .iter()
+            .any(|p| profile_key(p.kind, &p.settings) == key)
+        {
+            continue;
+        }
+        let mut name = op.name.clone();
+        if profiles.iter().any(|p| p.name == name) {
+            let mut n = 1;
+            loop {
+                let candidate = format!("Perfil ({n})");
+                if !profiles.iter().any(|p| p.name == candidate) {
+                    name = candidate;
+                    break;
+                }
+                n += 1;
+            }
+        }
+        let id = profiles.iter().map(|p| p.id).max().unwrap_or(0) + 1;
+        profiles.push(Profile {
+            id,
+            name,
+            kind: op.kind,
+            settings: op.settings.clone(),
+            color: op.color.clone().unwrap_or_else(|| "#9aa0a6".to_string()),
+        });
+        added += 1;
+    }
+    added
+}
+
+/// The profile an operation is linked to, if any: same kind and settings and
+/// not explicitly unlinked this session. Editing the settings unlinks it.
+pub fn operation_profile<'a>(
+    op: &stencilcraft_doc::Operation,
+    profiles: &'a [Profile],
+    detached: &std::collections::BTreeSet<u64>,
+) -> Option<&'a str> {
+    linked_profile(op, profiles, detached).map(|p| p.name.as_str())
+}
+
+/// The profile an operation is linked to, for its swatch colour.
+pub fn matching_profile<'a>(
+    op: &stencilcraft_doc::Operation,
+    profiles: &'a [Profile],
+) -> Option<&'a Profile> {
+    profiles
+        .iter()
+        .find(|p| p.kind == op.kind && p.settings == op.settings)
+}
+
+fn linked_profile<'a>(
+    op: &stencilcraft_doc::Operation,
+    profiles: &'a [Profile],
+    detached: &std::collections::BTreeSet<u64>,
+) -> Option<&'a Profile> {
+    if detached.contains(&op.id) {
+        return None;
+    }
+    matching_profile(op, profiles)
+}
+
+/// How many operations in the document are linked to `profile` right now.
+pub fn linked_count(
+    profile: &Profile,
+    ops: &[stencilcraft_doc::Operation],
+    detached: &std::collections::BTreeSet<u64>,
+) -> usize {
+    ops.iter()
+        .filter(|op| {
+            !detached.contains(&op.id) && op.kind == profile.kind && op.settings == profile.settings
+        })
+        .count()
+}
+
+/// Whether applying `profile` would change this operation's kind or settings.
+pub fn profile_differs(op: &stencilcraft_doc::Operation, profile: &Profile) -> bool {
+    op.kind != profile.kind || op.settings != profile.settings
+}
+
+/// `#rrggbb` → egui colour; unparseable text falls back to the muted ink.
+pub fn profile_color(profile: &Profile) -> egui::Color32 {
+    let hex = profile.color.trim_start_matches('#');
+    if hex.len() != 6 {
+        return egui::Color32::from_rgb(0x9a, 0xa0, 0xa6);
+    }
+    u32::from_str_radix(hex, 16)
+        .ok()
+        .map(|v| {
+            egui::Color32::from_rgb(
+                ((v >> 16) & 0xff) as u8,
+                ((v >> 8) & 0xff) as u8,
+                (v & 0xff) as u8,
+            )
+        })
+        .unwrap_or(egui::Color32::from_rgb(0x9a, 0xa0, 0xa6))
 }

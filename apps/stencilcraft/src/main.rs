@@ -7,27 +7,30 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use craft_behavior::{IconId, Selection};
 use craft_draw::ui::pen::{
     BezierHit, BezierOverlay, BezierTool, EditPath, EditSubpath, HandlesShown, PathEdit,
     PathSelection, PenDraft,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use craft_settings::{Location, Settings, SettingsStore};
-use craft_theme::{ControlSize, TypeRole};
-use craft_ui::behavior::{RowInfo, Selection};
-use craft_ui::canvas::{Readout, RefSize, ReferencePoint, RulerNames, RulerUnits, Rulers};
-use craft_ui::composites::{PanelFooter, PropertyGroup, PropertyLabel, PropertyRow, SectionHeader};
-use craft_ui::controls::{
-    Button, ButtonVariant, Checkbox, IconButton, LinkButton, LinkMode, NumberField, Select, Slider,
-    SliderScale, TextField, ToggleButton,
+use craft_theme::{ControlSize, Srgba, TypeRole, Variant};
+use craft_ui::bars::{AlignAction, Bar, BarKind, BarTool, StatusMessage};
+use craft_ui::buttons::{Button, IconButton, ToggleButton};
+use craft_ui::choice::{Checkbox, Swatch};
+use craft_ui::contract::{
+    CollectionEvent, ColumnSpec, Entry, Props as _, Show as _, ShowCollection as _,
+    ShowContainer as _, ToggleColumn, Trigger,
 };
+use craft_ui::dialog::Dialog;
 use craft_ui::display::{Divider, Shade, Text};
-use craft_ui::list::{List, ListRow, RowInk, ToggleCell};
+use craft_ui::list::{List, ListRow, RowEvent, RowInk, ToggleCell};
+use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::patterns::panels::Inspector;
 use craft_ui::pickers::{ReferencePoint, Select};
 use craft_ui::primitives::IconSpec;
-use craft_ui::sections::{FooterAction, FooterBar, Panel, Section};
-use craft_ui::text::{NumberField, TextField};
+use craft_ui::sections::{DialogRole, FooterButton, Panel, Section};
+use craft_ui::text::NumberField;
 use craft_ui::value_drag::{Slider, SliderScale};
 use panels::LocaleNumbers;
 use std::sync::Arc;
@@ -89,6 +92,7 @@ mod machine_menu;
 mod misc_panels;
 mod new_doc;
 mod object_menu;
+mod operations;
 
 /// Silhouette-style Transform, Replicate, Offset, Modify and Point Editing panels.
 mod page_setup;
@@ -217,6 +221,9 @@ pub struct UserPrefs {
     /// Bulk "new operation" actions over more shapes than this ask first
     /// ("Create N operations? Continue?") (D-07; default 10).
     pub bulk_confirm_threshold: u32,
+    /// Operation profiles (OP-03), shared across documents. An operation is
+    /// linked to a profile when its kind and settings match it.
+    pub profiles: Vec<operations::Profile>,
 }
 
 fn default_language() -> String {
@@ -300,6 +307,10 @@ impl Default for UserPrefs {
             op_popup_modifier: OpPopupModifier::default(),
             import_legacy_style_operations: false,
             bulk_confirm_threshold: 10,
+            profiles: operations::BASE_PROFILES
+                .iter()
+                .map(|(id, kind, name, color)| operations::Profile::new(*id, *name, *kind, *color))
+                .collect(),
         }
     }
 }
@@ -1065,44 +1076,19 @@ fn apply_edit<T: Clone>(
 
 /// The eye column of the Layers panel's lists.
 const EYE_COLUMN: craft_behavior::ColumnKey = craft_behavior::ColumnKey::new("eye");
-/// The lock column of the Layers panel's lists.
-const LOCK_COLUMN: craft_behavior::ColumnKey = craft_behavior::ColumnKey::new("lock");
+/// The view-only filter column of the Operations panel.
+const FILTER_COLUMN: craft_behavior::ColumnKey = craft_behavior::ColumnKey::new("filter");
 /// The name column of the Layers panel's lists.
 const NAME_COLUMN: craft_behavior::ColumnKey = craft_behavior::ColumnKey::new("name");
 
-/// A Layers panel list's columns: the eye and the lock toggles, then the name (the old rows' order).
-fn toggle_columns() -> Vec<ColumnSpec> {
-    vec![
-        ColumnSpec::toggle(EYE_COLUMN, "Visibility", ToggleColumn::default()),
-        ColumnSpec::toggle(LOCK_COLUMN, "Lock", ToggleColumn::default()),
-        ColumnSpec::new(NAME_COLUMN, "Name", craft_behavior::ColumnWidth::fill(1.0)),
-    ]
-}
-
-/// The toggle cells a list committed or set this pass: item, column and the new state (the old rows'
-/// `RowEvent::Toggle` Commit and Set).
-fn toggle_commits<K: Clone>(
-    events: &[CollectionEvent<K, craft_ui::list::RowEvent>],
-) -> Vec<(K, craft_behavior::ColumnKey, bool)> {
-    events
-        .iter()
-        .filter_map(|event| match event {
-            CollectionEvent::Toggle(
-                EditEvent::Commit { after, .. } | EditEvent::Set { after, .. },
-            ) => Some((after.key.clone(), after.column.clone(), after.on)),
-            _ => None,
-        })
-        .collect()
-}
-
-/// A Layers panel footer button.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LayerFooter {
-    Add,
-    Delete,
-    /// Move the layer at the first index to the second.
-    Move(usize, usize),
-}
+/// The 40 palette colours offered by the operation colour popup.
+const OPERATION_PALETTE: [&str; 40] = [
+    "#000000", "#ffffff", "#7f7f7f", "#c0c0c0", "#ff0000", "#ff8000", "#ffff00", "#80ff00",
+    "#00ff00", "#00ff80", "#00ffff", "#0080ff", "#0000ff", "#8000ff", "#ff00ff", "#ff0080",
+    "#800000", "#804000", "#808000", "#408000", "#008000", "#008040", "#008080", "#004080",
+    "#000080", "#400080", "#800080", "#800040", "#ffcccc", "#ffd9b3", "#ffffcc", "#e6ffcc",
+    "#ccffcc", "#ccffe6", "#ccffff", "#cce6ff", "#ccccff", "#e6ccff", "#ffccff", "#ffcce6",
+];
 
 /// The value a number field's events propose this pass (Update, Commit or Set), as the old field's
 /// `event.value()`; `None` for an empty or non-finite one.
@@ -1392,6 +1378,7 @@ pub enum WorkspacePanel {
     Tools,
     Inspector,
     Layers,
+    Profiles,
     Transform,
     Replicate,
     Offset,
@@ -1482,6 +1469,7 @@ impl DockPanels<WorkspacePanel> for WorkspaceContent<'_> {
             WorkspacePanel::Tools => self.app.tools_panel(ui),
             WorkspacePanel::Inspector => self.app.inspector_panel(ui),
             WorkspacePanel::Layers => self.app.layers_panel(ui),
+            WorkspacePanel::Profiles => self.app.profiles_panel(ui),
             WorkspacePanel::Transform => self.app.transform_panel(ui),
             WorkspacePanel::Replicate => self.app.replicate_panel(ui),
             WorkspacePanel::Offset => self.app.offset_panel(ui),
@@ -1518,6 +1506,7 @@ fn panel_label(panel: WorkspacePanel) -> &'static str {
         WorkspacePanel::Tools => "Tools",
         WorkspacePanel::Inspector => "Properties",
         WorkspacePanel::Layers => "Layers",
+        WorkspacePanel::Profiles => "Profiles",
         WorkspacePanel::Transform => "Transform",
         WorkspacePanel::Replicate => "Replicate",
         WorkspacePanel::Offset => "Offset",
@@ -1573,14 +1562,114 @@ pub enum GeoKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OpKey {
     Op(usize),
+    Member { op: u64, shape: u64 },
 }
+
+/// One operations tree row: its key, depth and disclosure state.
+#[derive(Clone, Copy)]
+struct OpRowInfo {
+    key: OpKey,
+    depth: usize,
+    has_children: bool,
+    open: bool,
+}
+
+struct OpSource<'a> {
+    rows: &'a [OpRowInfo],
+    doc: &'a stencilcraft_doc::Document,
+    hidden_ops: &'a std::collections::BTreeSet<u64>,
+}
+
+impl craft_behavior::DisplayOrder<OpKey> for OpSource<'_> {
+    fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn key(&self, at: usize) -> OpKey {
+        self.rows[at].key
+    }
+
+    fn index_of(&self, key: &OpKey) -> Option<usize> {
+        self.rows.iter().position(|row| row.key == *key)
+    }
+
+    fn depth(&self, at: usize) -> usize {
+        self.rows[at].depth
+    }
+
+    fn has_children(&self, at: usize) -> bool {
+        self.rows[at].has_children
+    }
+
+    fn open(&self, at: usize) -> bool {
+        self.rows[at].open
+    }
+}
+
+impl craft_behavior::ItemSource<OpKey> for OpSource<'_> {
+    fn toggled(&self, at: usize, column: &craft_behavior::ColumnKey) -> bool {
+        match self.rows[at].key {
+            OpKey::Op(index) => self.doc.operations.get(index).is_some_and(|op| {
+                if *column == EYE_COLUMN {
+                    op.visible
+                } else if *column == FILTER_COLUMN {
+                    !self.hidden_ops.contains(&op.id)
+                } else {
+                    false
+                }
+            }),
+            OpKey::Member { .. } => false,
+        }
+    }
+}
+
+/// One geometry tree row: its key, depth and disclosure state.
+#[derive(Clone, Copy)]
+struct GeoRowInfo {
+    key: GeoKey,
+    depth: usize,
+    has_children: bool,
+    open: bool,
+}
+
+/// The geometry tree as an item source: depth and disclosure come from `GeoRowInfo`.
+struct GeoSource<'a> {
+    rows: &'a [GeoRowInfo],
+}
+
+impl craft_behavior::DisplayOrder<GeoKey> for GeoSource<'_> {
+    fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn key(&self, at: usize) -> GeoKey {
+        self.rows[at].key
+    }
+
+    fn index_of(&self, key: &GeoKey) -> Option<usize> {
+        self.rows.iter().position(|row| row.key == *key)
+    }
+
+    fn depth(&self, at: usize) -> usize {
+        self.rows[at].depth
+    }
+
+    fn has_children(&self, at: usize) -> bool {
+        self.rows[at].has_children
+    }
+
+    fn open(&self, at: usize) -> bool {
+        self.rows[at].open
+    }
+}
+
+impl craft_behavior::ItemSource<GeoKey> for GeoSource<'_> {}
 
 /// Pre-built display data for one tree row; the panel never reads the doc mid-pass.
 struct RowVisual {
     label: String,
     detail: String,
-    icon: Option<Icon>,
-    eye: Option<bool>,
+    icon: Option<IconId>,
     swatch: Option<egui::Color32>,
     dimmed: bool,
 }
@@ -1595,16 +1684,16 @@ fn operation_label(op: &stencilcraft_doc::Operation) -> String {
 
 /// The icon an operation row shows: the preset catalogue's icon where the kind
 /// matches a preset, the stored icon name's slot otherwise.
-fn operation_icon(op: &stencilcraft_doc::Operation) -> Icon {
+fn operation_icon(op: &stencilcraft_doc::Operation) -> IconId {
     if let Some(preset) = operation_preset(op) {
         return preset.icon();
     }
     match op.icon.as_deref() {
-        Some("scissors") => Icon::Scissors,
-        Some("flame") => Icon::Flame,
-        Some("spline") => Icon::Spline,
-        Some("ruler") => Icon::Ruler,
-        _ => Icon::Settings,
+        Some("scissors") => IconId::new("scissors"),
+        Some("flame") => IconId::new("flame"),
+        Some("spline") => IconId::new("spline"),
+        Some("ruler") => IconId::new("ruler"),
+        _ => IconId::new("settings"),
     }
 }
 
@@ -1655,7 +1744,7 @@ fn parent_group(doc: &stencilcraft_doc::Document, id: u64) -> Option<u64> {
 fn push_shape_row(
     doc: &stencilcraft_doc::Document,
     hidden_ops: &std::collections::BTreeSet<u64>,
-    row_infos: &mut Vec<RowInfo<GeoKey>>,
+    row_infos: &mut Vec<GeoRowInfo>,
     visuals: &mut Vec<(GeoKey, RowVisual)>,
     id: u64,
     depth: usize,
@@ -1666,20 +1755,18 @@ fn push_shape_row(
     }
     let key = GeoKey::Shape(id);
     let tags = layers::operation_tags(doc, id);
-    let detail = tags
-        .iter()
-        .filter_map(|i| doc.operations.get(*i))
-        .map(|op| format!("#{}", op.id))
-        .collect::<Vec<_>>()
-        .join(" ");
-    row_infos.push(RowInfo::leaf(key).at_depth(depth));
+    row_infos.push(GeoRowInfo {
+        key,
+        depth,
+        has_children: false,
+        open: false,
+    });
     visuals.push((
         key,
         RowVisual {
             label: format!("#{id}"),
-            detail,
-            icon: Some(Icon::Spline),
-            eye: None,
+            detail: String::new(),
+            icon: Some(IconId::new("spline")),
             swatch: None,
             dimmed: tags.is_empty(),
         },
@@ -1695,6 +1782,13 @@ pub struct PendingBulk {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppearanceMode {
+    Stroke,
+    Fill,
+    Both,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BulkKind {
     ByColour,
     AllSelected,
@@ -1704,7 +1798,7 @@ enum BulkKind {
 impl BulkKind {
     fn label(self) -> &'static str {
         match self {
-            Self::ByColour => "New operation by colour",
+            Self::ByColour => "New operation by appearance",
             Self::AllSelected => "New operation: all selected",
             Self::EachSelected => "New operation: each selected",
         }
@@ -1810,13 +1904,48 @@ pub struct StencilApp {
     pub geo_selection: Selection<GeoKey>,
     /// The operations list's selection.
     pub op_selection: Selection<OpKey>,
+    /// Operation ids whose member rows are expanded.
+    pub open_ops: std::collections::BTreeSet<u64>,
+    /// Operation ids explicitly unlinked from a matching profile (OP-03).
+    /// Links are derived from kind+settings; this detach marker is session-only.
+    pub detached_ops: std::collections::BTreeSet<u64>,
+    /// A profile application waiting for its differing-settings confirm (OP-03).
+    pub pending_profile_link: Option<usize>,
+    /// Whether the profile-link confirm dialog is open.
+    pub profile_link_dialog_open: bool,
+    /// The open profile-settings popup: the profile index and its anchor (OP-03).
+    pub profile_edit: Option<(usize, egui::Response)>,
+    /// One-frame open command for the profile-settings popup.
+    pub profile_edit_open: bool,
+    /// The open profile colour popup: the profile index and its anchor.
+    pub profile_color_popup: Option<(usize, egui::Response)>,
+    /// The open operation-actions menu: the operation id and its anchor.
+    pub op_menu: Option<(u64, egui::Response)>,
+    /// One-frame open command for the operation menu.
+    pub op_menu_open: bool,
+    /// The operation settings popover: the operation id and its anchor.
+    pub op_settings: Option<(u64, egui::Response)>,
+    /// One-frame open command for the settings popover.
+    pub op_settings_open: bool,
+    /// The rename popover: the operation id and its anchor.
+    pub op_rename: Option<(u64, egui::Response)>,
+    /// One-frame open command for the rename popover.
+    pub op_rename_open: bool,
+    /// Working operation name while the rename popover is open.
+    pub op_rename_text: String,
     /// View-only filter: operation ids whose shapes are hidden in the geometry
     /// panel. Never persisted into the document (D-09).
     pub hidden_ops: std::collections::BTreeSet<u64>,
     /// A bulk action waiting for its confirm gate (D-07).
     pub pending_bulk: Option<PendingBulk>,
-    /// The bulk confirm dialog's state.
-    pub bulk_dialog: DialogState,
+    /// Whether the bulk confirm dialog is open.
+    pub bulk_dialog_open: bool,
+    /// The appearance grouping popup opened by "New operation by appearance".
+    pub appearance_open: bool,
+    /// The inspector's "Add to operation" dialog (OP-07).
+    pub assign_dialog: bool,
+    /// Which shape colour the appearance popup groups by.
+    pub appearance_mode: AppearanceMode,
     /// The open tag-overflow popup: the shape row and the anchor it hangs from.
     pub tag_popup: Option<(u64, egui::Response)>,
     /// One-frame open command for the tag popup.
@@ -2199,9 +2328,26 @@ impl StencilApp {
             entered_group: None,
             geo_selection: Selection::default(),
             op_selection: Selection::default(),
+            open_ops: Default::default(),
+            detached_ops: Default::default(),
+            pending_profile_link: None,
+            profile_link_dialog_open: false,
+            profile_edit: None,
+            profile_edit_open: false,
+            profile_color_popup: None,
+            op_menu: None,
+            op_menu_open: false,
+            op_settings: None,
+            op_settings_open: false,
+            op_rename: None,
+            op_rename_open: false,
+            op_rename_text: String::new(),
             hidden_ops: Default::default(),
             pending_bulk: None,
-            bulk_dialog: DialogState::new(),
+            bulk_dialog_open: false,
+            appearance_open: false,
+            assign_dialog: false,
+            appearance_mode: AppearanceMode::Stroke,
             tag_popup: None,
             tag_popup_open: false,
             pending_hammer: None,
@@ -5545,8 +5691,571 @@ impl StencilApp {
         self.geometry_panel(ui);
         self.operations_panel(ui);
         self.bulk_confirm_dialog(ui);
+        self.appearance_dialog(ui);
+        self.assign_operation_dialog(ui);
         self.tag_overflow_popup(ui);
+        self.operation_menu_popup(ui);
+        self.operation_settings_popup(ui);
+        self.operation_rename_popup(ui);
         self.operation_color_popup(ui);
+        self.profile_color_popup(ui);
+        self.profile_link_confirm_dialog(ui);
+        self.profile_settings_popup(ui);
+    }
+
+    /// Operation profiles panel (OP-03): reusable kind+settings stored in the
+    /// app preferences. Clicking the name (or Link) applies the profile to the
+    /// selected operations; Unlink detaches without changing their settings;
+    /// the cog edits the profile's parameters.
+    pub fn profiles_panel(&mut self, ui: &mut egui::Ui) {
+        let mut link: Option<usize> = None;
+        let mut edit: Option<(usize, egui::Response)> = None;
+        let mut recolor_click: Option<(usize, egui::Response)> = None;
+        let mut extract = false;
+        let mut new_profile = false;
+        let mut import = false;
+        let mut export = false;
+
+        Panel::new("Profiles")
+            .footer(|ui, _| {
+                ui.horizontal(|ui| {
+                    if IconButton::new(IconId::new("eyedropper"))
+                        .label("Extract profiles")
+                        .size(ControlSize::Sm)
+                        .show(ui)
+                        .response
+                        .on_hover_text("Add a profile for each operation whose settings it lacks")
+                        .clicked()
+                    {
+                        extract = true;
+                    }
+                    if IconButton::new(IconId::new("plus"))
+                        .label("New profile")
+                        .size(ControlSize::Sm)
+                        .show(ui)
+                        .response
+                        .clicked()
+                    {
+                        new_profile = true;
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        if IconButton::new(IconId::new("folder-open"))
+                            .label("Import profiles")
+                            .size(ControlSize::Sm)
+                            .show(ui)
+                            .response
+                            .on_hover_text("Load profiles from a JSON file")
+                            .clicked()
+                        {
+                            import = true;
+                        }
+                        if IconButton::new(IconId::new("open"))
+                            .label("Export profiles")
+                            .size(ControlSize::Sm)
+                            .show(ui)
+                            .response
+                            .on_hover_text("Save the profile library to a JSON file")
+                            .clicked()
+                        {
+                            export = true;
+                        }
+                    }
+                });
+            })
+            .show(ui, |ui, _| {
+                let _ = Section::new("Profiles")
+                    .id_salt("profiles-header")
+                    .show(ui, |ui, _| {
+                        if self.prefs.profiles.is_empty() {
+                            let _ = Text::new("No operation profiles yet")
+                                .shade(Shade::Muted)
+                                .show(ui);
+                        }
+                        for (index, profile) in self.prefs.profiles.iter().enumerate() {
+                            let name = profile.name.clone();
+                            let count = operations::linked_count(
+                                profile,
+                                &self.engine.doc.operations,
+                                &self.detached_ops,
+                            );
+                            let color = operations::profile_color(profile);
+                            let summary = profile.summary();
+                            ui.horizontal(|ui| {
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    egui::vec2(18.0, 16.0),
+                                    egui::Sense::hover(),
+                                );
+                                let linked_label = if count == 0 {
+                                    format!("No operations linked to Profile {name}")
+                                } else {
+                                    format!("{count} linked to Profile {name}")
+                                };
+                                resp.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::accesskit::Role::Image,
+                                        true,
+                                        &linked_label,
+                                    )
+                                });
+                                ui.painter().text(
+                                    rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    "⛓",
+                                    egui::FontId::proportional(12.0),
+                                    ui.visuals().weak_text_color(),
+                                );
+                                let swatch = ui.add(
+                                    egui::Button::new("")
+                                        .fill(color)
+                                        .min_size(egui::vec2(16.0, 16.0)),
+                                );
+                                swatch.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::accesskit::Role::Button,
+                                        true,
+                                        format!("Profile colour {name}"),
+                                    )
+                                });
+                                if swatch.clicked() {
+                                    recolor_click = Some((index, swatch));
+                                }
+                                if Button::new(format!("Profile {name}"))
+                                    .size(ControlSize::Sm)
+                                    .show(ui)
+                                    .response
+                                    .on_hover_text(format!(
+                                        "Apply the {name} profile to the selected operations"
+                                    ))
+                                    .clicked()
+                                {
+                                    link = Some(index);
+                                }
+                                Text::new(summary).shade(Shade::Muted).show(ui);
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let cog = IconButton::new(IconId::new("settings"))
+                                            .label(format!("Profile settings {name}"))
+                                            .size(ControlSize::Sm)
+                                            .show(ui)
+                                            .response
+                                            .on_hover_text("Edit this profile's parameters");
+                                        if cog.clicked() {
+                                            edit = Some((index, cog));
+                                        }
+                                    },
+                                );
+                            });
+                        }
+                    });
+            });
+
+        if let Some((index, anchor)) = recolor_click
+            && self.prefs.profiles.get(index).is_some()
+        {
+            if matches!(
+                self.profile_color_popup,
+                Some((open, _)) if open == index
+            ) {
+                if self.color_popup_dirty {
+                    self.commit_profile_color(index);
+                }
+                self.profile_color_popup = None;
+            } else {
+                self.color_popup_value = operations::profile_color(&self.prefs.profiles[index]);
+                self.color_popup_dirty = false;
+                self.profile_color_popup = Some((index, anchor));
+            }
+        }
+        if new_profile {
+            let id = self.prefs.profiles.iter().map(|p| p.id).max().unwrap_or(0) + 1;
+            let name = format!("Profile {id}");
+            self.prefs.profiles.push(operations::Profile::new(
+                id,
+                name,
+                stencilcraft_doc::OperationKind::Cut,
+                "#7f7f7f",
+            ));
+            self.save_prefs();
+        }
+        if extract {
+            let added =
+                operations::extract_profiles(&mut self.prefs.profiles, &self.engine.doc.operations);
+            self.save_prefs();
+            self.status = format!("extracted {added} profile(s)");
+        }
+        if import {
+            self.import_profiles();
+        }
+        if export {
+            self.export_profiles();
+        }
+        if let Some(index) = link {
+            self.request_profile_link(index);
+        }
+        if let Some((index, anchor)) = edit {
+            self.profile_edit = Some((index, anchor));
+            self.profile_edit_open = true;
+        }
+    }
+
+    fn selected_operation_ids(&self) -> Vec<u64> {
+        self.op_selection
+            .items
+            .iter()
+            .filter_map(|key| match key {
+                OpKey::Op(index) => self.engine.doc.operations.get(*index).map(|op| op.id),
+                OpKey::Member { op, .. } => Some(*op),
+            })
+            .collect()
+    }
+
+    /// The operation under the operations selection.
+    fn current_operation_id(&self) -> Option<u64> {
+        let key = self
+            .op_selection
+            .lead
+            .or_else(|| self.op_selection.items.first().copied())?;
+        match key {
+            OpKey::Op(index) => self.engine.doc.operations.get(index).map(|op| op.id),
+            OpKey::Member { op, .. } => Some(op),
+        }
+    }
+
+    /// Add `ids` to operation `id`; the command skips ids already present.
+    fn add_shapes_to_operation(&mut self, id: u64, ids: &[u64]) {
+        let Some(op) = self.engine.doc.operations.iter().find(|op| op.id == id) else {
+            self.status = "the target operation no longer exists".to_string();
+            return;
+        };
+        if op.locked {
+            self.status = format!("{} is locked", op.name);
+            return;
+        }
+        if ids.is_empty() {
+            self.status = "select geometry to add to the operation".to_string();
+            return;
+        }
+        let name = op.name.clone();
+        self.run_command(Command::Document(DocumentCommand::OperationAddMembers {
+            id,
+            ids: ids.to_vec(),
+        }));
+        self.status = format!("added {} shape(s) to {name}", ids.len());
+    }
+
+    /// Add the geometry selection to the current operation.
+    fn add_selected_to_current_operation(&mut self) {
+        let Some(id) = self.current_operation_id() else {
+            self.status = "select an operation to add the shapes to".to_string();
+            return;
+        };
+        let ids = self.selected_shapes.clone();
+        self.add_shapes_to_operation(id, &ids);
+    }
+
+    /// Apply a profile to the selected operations, asking first when any of
+    /// them has a different kind or settings (OP-03).
+    fn request_profile_link(&mut self, index: usize) {
+        let Some(profile) = self.prefs.profiles.get(index) else {
+            return;
+        };
+        let ids = self.selected_operation_ids();
+        let name = profile.name.clone();
+        if ids.is_empty() {
+            self.status = format!("select an operation to link to Profile {name}");
+            return;
+        }
+        let differing = ids
+            .iter()
+            .filter_map(|id| self.engine.doc.operations.iter().find(|op| op.id == *id))
+            .filter(|op| operations::profile_differs(op, profile))
+            .count();
+        if differing > 0 {
+            self.pending_profile_link = Some(index);
+            self.profile_link_dialog_open = true;
+        } else {
+            self.apply_profile_to_selection(index, &ids);
+        }
+    }
+
+    fn apply_profile_to_selection(&mut self, index: usize, ids: &[u64]) {
+        let Some(profile) = self.prefs.profiles.get(index).cloned() else {
+            return;
+        };
+        for id in ids {
+            self.run_command(Command::Document(DocumentCommand::OperationSetKind {
+                id: *id,
+                kind: profile.kind,
+            }));
+            self.run_command(Command::Document(DocumentCommand::OperationSetSettings {
+                id: *id,
+                settings: profile.settings.clone(),
+            }));
+            self.run_command(Command::Document(DocumentCommand::OperationSetColor {
+                id: *id,
+                color: Some(profile.color.clone()),
+            }));
+            self.detached_ops.remove(id);
+        }
+        self.status = format!(
+            "linked {} operation(s) to Profile {}",
+            ids.len(),
+            profile.name
+        );
+    }
+
+    /// Write the working colour into profile `index`, persist it and repaint
+    /// every linked operation.
+    fn commit_profile_color(&mut self, index: usize) {
+        let c = self.color_popup_value;
+        let hex = stencilcraft_doc::canvas::format_hex_color([c.r(), c.g(), c.b()]);
+        if let Some(profile) = self.prefs.profiles.get_mut(index) {
+            profile.color = hex;
+        }
+        self.color_popup_dirty = false;
+        self.save_prefs();
+        self.recolor_linked_operations(index);
+    }
+
+    fn recolor_linked_operations(&mut self, index: usize) {
+        let Some(profile) = self.prefs.profiles.get(index).cloned() else {
+            return;
+        };
+        let ids: Vec<u64> = self
+            .engine
+            .doc
+            .operations
+            .iter()
+            .filter(|op| {
+                !self.detached_ops.contains(&op.id)
+                    && op.kind == profile.kind
+                    && op.settings == profile.settings
+            })
+            .map(|op| op.id)
+            .collect();
+        for id in ids {
+            self.run_command(Command::Document(DocumentCommand::OperationSetColor {
+                id,
+                color: Some(profile.color.clone()),
+            }));
+        }
+    }
+
+    fn profile_link_confirm_dialog(&mut self, ui: &mut egui::Ui) {
+        let Some(index) = self.pending_profile_link else {
+            return;
+        };
+        let Some(profile) = self.prefs.profiles.get(index) else {
+            self.pending_profile_link = None;
+            return;
+        };
+        let ids = self.selected_operation_ids();
+        let differing = ids
+            .iter()
+            .filter_map(|id| self.engine.doc.operations.iter().find(|op| op.id == *id))
+            .filter(|op| operations::profile_differs(op, profile))
+            .count();
+        let noun = if differing == 1 {
+            "operation differs"
+        } else {
+            "operations differ"
+        };
+        let body = format!("{differing} {noun}. Link anyway?");
+        let mut open = self.profile_link_dialog_open;
+        let shown = Dialog::new(format!("Apply Profile {}", profile.name))
+            .opened(Bind::bound(&mut open))
+            .buttons([
+                FooterButton::new("Link anyway", DialogRole::Accept),
+                FooterButton::new("Cancel", DialogRole::Cancel),
+            ])
+            .show(ui, |ui, _| {
+                Text::new(body.clone()).shade(Shade::Muted).show(ui);
+            });
+        self.profile_link_dialog_open = open;
+        if shown.output.picked == Some(0) {
+            self.pending_profile_link = None;
+            self.apply_profile_to_selection(index, &ids);
+        } else if shown.output.closed.is_some() {
+            self.pending_profile_link = None;
+        }
+    }
+
+    fn profile_settings_popup(&mut self, ui: &mut egui::Ui) {
+        let Some((index, anchor)) = self.profile_edit.clone() else {
+            return;
+        };
+        let Some(profile) = self.prefs.profiles.get(index).cloned() else {
+            self.profile_edit = None;
+            return;
+        };
+        let mut open = self.profile_edit_open;
+        self.profile_edit_open = false;
+
+        let mut settings = profile.settings.clone();
+        let _ = Menu::new("Profile settings")
+            .opened_by(&anchor, Trigger::Press)
+            .open(Bind::bound(&mut open))
+            .show(ui, |ui, _| {
+                let number = |ui: &mut egui::Ui,
+                              label: &str,
+                              value: &mut f64,
+                              range: std::ops::RangeInclusive<f64>,
+                              unit: &str| {
+                    let _ = Text::new(label.to_owned()).show(ui);
+                    let (shown, range, unit, per) = panels::in_display(*value, range, unit);
+                    let edit = NumberField::new(label.to_owned(), Bind::given(Some(shown)))
+                        .id_salt(("profile", label))
+                        .range(range)
+                        .max_decimals(3)
+                        .unit(panels::unit_text(unit))
+                        .show(ui);
+                    if let Some(v) = live_number(&edit.events) {
+                        *value = v / per;
+                    }
+                };
+                ui.horizontal(|ui| number(ui, "Power", &mut settings.power, 0.0..=100.0, "{n}%"));
+                ui.horizontal(|ui| {
+                    number(
+                        ui,
+                        "Speed",
+                        &mut settings.speed_mm_per_min,
+                        0.0..=100_000.0,
+                        "{n} mm/min",
+                    )
+                });
+                ui.horizontal(|ui| {
+                    let _ = Text::new("Passes").show(ui);
+                    let edit =
+                        NumberField::new("Passes", Bind::given(Some(settings.passes as f64)))
+                            .range(1.0..=100.0)
+                            .max_decimals(0)
+                            .show(ui);
+                    if let Some(v) = live_number(&edit.events) {
+                        settings.passes = v.round().max(1.0) as u32;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    number(
+                        ui,
+                        "Focus",
+                        &mut settings.focus_mm,
+                        -100.0..=100.0,
+                        "{n} mm",
+                    )
+                });
+                ui.horizontal(|ui| number(ui, "Kerf", &mut settings.kerf_mm, 0.0..=10.0, "{n} mm"));
+            });
+
+        if settings != profile.settings {
+            if let Some(p) = self.prefs.profiles.get_mut(index) {
+                p.settings = settings;
+            }
+            self.save_prefs();
+        }
+        if open {
+            self.profile_edit = Some((index, anchor));
+        } else {
+            self.profile_edit = None;
+        }
+    }
+
+    fn profile_color_popup(&mut self, _ui: &mut egui::Ui) {
+        let Some((index, anchor)) = self.profile_color_popup.clone() else {
+            return;
+        };
+        let Some(profile) = self.prefs.profiles.get(index) else {
+            self.profile_color_popup = None;
+            return;
+        };
+        let name = profile.name.clone();
+        let shown = egui::Popup::menu(&anchor).show(|ui| {
+            let _ = Text::new(format!("Colour of Profile {name}")).show(ui);
+            let resp = ui.color_edit_button_srgba(&mut self.color_popup_value);
+            if resp.changed() {
+                self.color_popup_dirty = true;
+            }
+        });
+        if shown.is_some() {
+            self.profile_color_popup = Some((index, anchor));
+        } else {
+            if self.color_popup_dirty {
+                self.commit_profile_color(index);
+            }
+            self.profile_color_popup = None;
+        }
+    }
+
+    /// Write the profile library to a JSON file the user picks (OP-03).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn export_profiles(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_file_name("profiles.json")
+            .save_file()
+        else {
+            return;
+        };
+        let written = serde_json::to_string_pretty(&self.prefs.profiles)
+            .ok()
+            .and_then(|json| std::fs::write(&path, json).ok());
+        self.status = match written {
+            Some(()) => format!("exported profiles to {}", path.display()),
+            None => "could not export profiles".to_string(),
+        };
+    }
+
+    /// Merge profiles from a JSON file, skipping kinds+settings already present.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn import_profiles(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Profiles", &["json"])
+            .pick_file()
+        else {
+            return;
+        };
+        let parsed = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Vec<operations::Profile>>(&text).ok());
+        match parsed {
+            Some(profiles) => {
+                let mut added = 0;
+                let mut next_id = self.prefs.profiles.iter().map(|p| p.id).max().unwrap_or(0);
+                for mut profile in profiles {
+                    let key = operations::profile_key(profile.kind, &profile.settings);
+                    if self
+                        .prefs
+                        .profiles
+                        .iter()
+                        .any(|p| operations::profile_key(p.kind, &p.settings) == key)
+                    {
+                        continue;
+                    }
+                    if profile.id == 0 || self.prefs.profiles.iter().any(|p| p.id == profile.id) {
+                        next_id += 1;
+                        profile.id = next_id;
+                    }
+                    if profile.color.is_empty() {
+                        profile.color = "#9aa0a6".to_string();
+                    }
+                    self.prefs.profiles.push(profile);
+                    added += 1;
+                }
+                self.save_prefs();
+                self.status = format!("imported {added} profile(s)");
+            }
+            None => self.status = "could not import profiles".to_string(),
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn import_profiles(&mut self) {
+        self.status = "importing profiles needs the desktop app".to_string();
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn export_profiles(&mut self) {
+        self.status = "exporting profiles needs the desktop app".to_string();
     }
 
     /// The Geometry panel: `Document.groups` walked recursively, plus the
@@ -5556,15 +6265,13 @@ impl StencilApp {
     pub fn geometry_panel(&mut self, ui: &mut egui::Ui) {
         use stencilcraft_ui_egui::layers::{self, GeoRow};
 
-        let mut events: Vec<ListEvent<GeoKey>> = Vec::new();
-        // Hammer click: the member shapes the new operation is scoped to.
-        let hammer_click: std::cell::RefCell<Option<(Vec<u64>, egui::Response)>> =
-            std::cell::RefCell::new(None);
+        let mut events: Vec<CollectionEvent<GeoKey, RowEvent>> = Vec::new();
         // Tag "…" click: the shape row whose operation tags overflow.
         let tag_click: std::cell::RefCell<Option<(u64, egui::Response)>> =
             std::cell::RefCell::new(None);
         let mut make_group = false;
         let mut ungroup = false;
+        let mut assign = false;
 
         // Snapshot the document into plain rows first: the UI pass never touches
         // self.engine.doc, and commands dispatch only after show() returns.
@@ -5576,20 +6283,23 @@ impl StencilApp {
         };
         let hidden_ops = self.hidden_ops.clone();
         let doc = &self.engine.doc;
-        let mut row_infos: Vec<RowInfo<GeoKey>> = Vec::with_capacity(geo_rows.len());
+        let mut row_infos: Vec<GeoRowInfo> = Vec::with_capacity(geo_rows.len());
         let mut visuals: Vec<(GeoKey, RowVisual)> = Vec::with_capacity(geo_rows.len());
-        let mut hammer_targets: Vec<(GeoKey, Vec<u64>)> = Vec::new();
         for row in &geo_rows {
             match *row {
                 GeoRow::Up => {
-                    row_infos.push(RowInfo::leaf(GeoKey::Up));
+                    row_infos.push(GeoRowInfo {
+                        key: GeoKey::Up,
+                        depth: 0,
+                        has_children: false,
+                        open: false,
+                    });
                     visuals.push((
                         GeoKey::Up,
                         RowVisual {
                             label: "..".to_string(),
                             detail: String::new(),
-                            icon: Some(Icon::Layers),
-                            eye: None,
+                            icon: Some(IconId::new("layers")),
                             swatch: None,
                             dimmed: false,
                         },
@@ -5605,43 +6315,42 @@ impl StencilApp {
                         group.name.clone()
                     };
                     let members = layers::group_member_shapes(doc, id);
-                    row_infos.push(
-                        RowInfo::group(GeoKey::Group(id), self.open_geo_groups.contains(&id))
-                            .at_depth(depth),
-                    );
+                    row_infos.push(GeoRowInfo {
+                        key: GeoKey::Group(id),
+                        depth,
+                        has_children: true,
+                        open: self.open_geo_groups.contains(&id),
+                    });
                     visuals.push((
                         GeoKey::Group(id),
                         RowVisual {
                             detail: format!("{} shapes", members.len()),
                             label,
-                            icon: Some(Icon::Layers),
-                            eye: None,
+                            icon: Some(IconId::new("layers")),
                             swatch: None,
                             dimmed: false,
                         },
                     ));
-                    hammer_targets.push((GeoKey::Group(id), members));
                 }
                 GeoRow::Shape { id, depth } => {
                     push_shape_row(doc, &hidden_ops, &mut row_infos, &mut visuals, id, depth);
-                    hammer_targets.push((GeoKey::Shape(id), vec![id]));
                 }
                 GeoRow::UnassignedShape { id } => {
                     push_shape_row(doc, &hidden_ops, &mut row_infos, &mut visuals, id, 1);
-                    hammer_targets.push((GeoKey::Shape(id), vec![id]));
                 }
                 GeoRow::UnassignedGroup => {
-                    row_infos.push(RowInfo::group(
-                        GeoKey::Unassigned,
-                        self.open_geo_groups.contains(&layers::UNASSIGNED_GROUP),
-                    ));
+                    row_infos.push(GeoRowInfo {
+                        key: GeoKey::Unassigned,
+                        depth: 0,
+                        has_children: true,
+                        open: self.open_geo_groups.contains(&layers::UNASSIGNED_GROUP),
+                    });
                     visuals.push((
                         GeoKey::Unassigned,
                         RowVisual {
                             label: "Unassigned".to_string(),
                             detail: String::new(),
-                            icon: Some(Icon::Layers),
-                            eye: None,
+                            icon: Some(IconId::new("layers")),
                             swatch: None,
                             dimmed: false,
                         },
@@ -5651,97 +6360,109 @@ impl StencilApp {
         }
         let mut selection = std::mem::take(&mut self.geo_selection);
         let selected_keys: Vec<GeoKey> = selection.items.clone();
+        let source = GeoSource { rows: &row_infos };
 
-        Panel::new("stencilcraft-geometry-panel")
-            .footer_label("Geometry actions")
-            .footer(|ui| {
-                PanelFooter::show(ui, |ui| {
-                    if ui
-                        .add(
-                            IconButton::new(Icon::Plus, "Group selection")
-                                .enabled(!selected_keys.is_empty()),
-                        )
-                        .clicked()
-                    {
-                        make_group = true;
-                    }
-                    if ui
-                        .add(
-                            IconButton::new(Icon::Trash, "Ungroup selected")
-                                .enabled(!selected_keys.is_empty()),
-                        )
-                        .clicked()
-                    {
-                        ungroup = true;
-                    }
-                });
+        Panel::new("Geometry")
+            .footer(|ui, _| {
+                if IconButton::new(IconId::new("plus"))
+                    .label("Add shape")
+                    .show(ui)
+                    .response
+                    .clicked()
+                {
+                    assign = true;
+                }
+                if IconButton::new(IconId::new("plus"))
+                    .label("Group selection")
+                    .enabled(!selected_keys.is_empty())
+                    .show(ui)
+                    .response
+                    .clicked()
+                {
+                    make_group = true;
+                }
+                if IconButton::new(IconId::new("trash"))
+                    .label("Ungroup selected")
+                    .enabled(!selected_keys.is_empty())
+                    .show(ui)
+                    .response
+                    .clicked()
+                {
+                    ungroup = true;
+                }
             })
-            .show(ui, |ui| {
-                let _ = SectionHeader::new("geometry-tree-header", "Geometry")
-                    .collapsible(false)
-                    .show(ui, |_| {});
-                let out = List::new("geometry-tree", "Geometry", row_infos.as_slice())
-                    .tree(true)
-                    .selection(&mut selection)
-                    .show(ui, |_, &key| {
-                        let visual = visuals.iter().find(|(k, _)| *k == key).map(|(_, v)| v);
-                        let mut row =
-                            ListRow::new(key, visual.map(|v| v.label.clone()).unwrap_or_default());
-                        if let Some(v) = visual {
-                            if !v.detail.is_empty() {
-                                row = row.detail(v.detail.clone());
-                            }
-                            if let Some(icon) = v.icon {
-                                row = row.icon(icon);
-                            }
-                            // Hammer on a geometry node: create an operation scoped to it.
-                            if let Some(members) = hammer_targets
-                                .iter()
-                                .find(|(k, _)| *k == key)
-                                .map(|(_, m)| m.clone())
-                                && !members.is_empty()
-                            {
-                                let hit = &hammer_click;
-                                let label = v.label.clone();
-                                row = row.trailing_item(20.0, move |ui| {
-                                    let btn = ui.add(
-                                        IconButton::new(
-                                            Icon::Settings,
-                                            format!("New operation from {label}"),
-                                        )
-                                        .size(ControlSize::Sm),
-                                    );
-                                    if btn.clicked() {
-                                        *hit.borrow_mut() = Some((members.clone(), btn));
+            .show(ui, |ui, _| {
+                let _ = Section::new("Geometry")
+                    .id_salt("geometry-tree-header")
+                    .show(ui, |ui, _| {
+                        let out = List::new("Geometry")
+                            .id_salt("geometry-tree")
+                            .tree(true)
+                            .selection(Bind::bound(&mut selection))
+                            .show_items(ui, &source, &mut |key, icx| {
+                                let row_key = *key;
+                                let visual =
+                                    visuals.iter().find(|(k, _)| *k == row_key).map(|(_, v)| v);
+                                let mut row = ListRow::new(
+                                    visual.map(|v| v.label.clone()).unwrap_or_default(),
+                                )
+                                .cells(icx.cells());
+                                if let Some(v) = visual {
+                                    if !v.detail.is_empty() {
+                                        row = row.detail(v.detail.clone());
                                     }
-                                });
-                            }
-                            // Tag "…" overflow on a shape row.
-                            if matches!(key, GeoKey::Shape(_)) {
-                                let hit = &tag_click;
-                                row = row.trailing_item(16.0, move |ui| {
-                                    let btn = ui.add(
-                                        IconButton::new(
-                                            Icon::Settings,
-                                            format!("Operations of {}", v.label),
-                                        )
-                                        .size(ControlSize::Sm),
-                                    );
-                                    if btn.clicked()
-                                        && let GeoKey::Shape(id) = key
-                                    {
-                                        *hit.borrow_mut() = Some((id, btn));
+                                    if let Some(icon) = &v.icon {
+                                        row = row.icon(IconSpec::svg(icon.clone()));
                                     }
-                                });
-                            }
-                            row = row.selected(selected_keys.contains(&key)).dimmed(v.dimmed);
-                        }
-                        row
+                                    // Contextual operation pills on a shape row.
+                                    if let GeoKey::Shape(id) = row_key {
+                                        let label = v.label.clone();
+                                        for op in layers::operation_tags(doc, id)
+                                            .iter()
+                                            .filter_map(|i| doc.operations.get(*i))
+                                        {
+                                            let hit = &tag_click;
+                                            let name = op.name.clone();
+                                            row = row.trailing_field(
+                                                Button::new(format!("Operation {name} on {label}"))
+                                                    .size(ControlSize::Sm),
+                                                move |out| {
+                                                    if out.response.clicked() {
+                                                        *hit.borrow_mut() =
+                                                            Some((id, out.response));
+                                                    }
+                                                },
+                                            );
+                                        }
+                                        let hit = &tag_click;
+                                        row = row.trailing_field(
+                                            IconButton::new(IconId::new("settings"))
+                                                .label(format!("More operations for {label}"))
+                                                .size(ControlSize::Sm),
+                                            move |out| {
+                                                if out.response.clicked()
+                                                    && let GeoKey::Shape(id) = row_key
+                                                {
+                                                    *hit.borrow_mut() = Some((id, out.response));
+                                                }
+                                            },
+                                        );
+                                    }
+                                    if v.dimmed {
+                                        row = row.ink(RowInk::Dimmed);
+                                    }
+                                }
+                                row
+                            });
+                        events.extend(out.events);
                     });
-                events.extend(out.events);
             });
 
         self.geo_selection = selection;
+
+        if assign {
+            self.assign_dialog = true;
+        }
 
         // Deep-select: a selected group stands for every shape it holds.
         let shapes = {
@@ -5754,7 +6475,7 @@ impl StencilApp {
 
         for ev in events {
             match ev {
-                ListEvent::Open(change) => match change.row {
+                CollectionEvent::Open(change) => match change.key {
                     GeoKey::Group(id) => {
                         if change.open {
                             self.open_geo_groups.insert(id);
@@ -5772,11 +6493,11 @@ impl StencilApp {
                     _ => {}
                 },
                 // Double-click enters a group; on the ".." row it goes back up.
-                ListEvent::Activate(GeoKey::Group(id)) => {
+                CollectionEvent::Activate(GeoKey::Group(id)) => {
                     self.entered_group = Some(id);
                     self.open_geo_groups.insert(id);
                 }
-                ListEvent::Activate(GeoKey::Up) => {
+                CollectionEvent::Activate(GeoKey::Up) => {
                     self.entered_group = entered_parent;
                 }
                 _ => {}
@@ -5813,25 +6534,9 @@ impl StencilApp {
                 }
             }
         }
-        if let Some((members, _anchor)) = hammer_click.into_inner() {
-            self.pending_hammer = Some(members);
-        }
         if let Some((shape, anchor)) = tag_click.into_inner() {
             self.tag_popup = Some((shape, anchor));
             self.tag_popup_open = true;
-        }
-        // The hammer dispatches after show(): one operation scoped to the node.
-        if let Some(members) = self.pending_hammer.take() {
-            let n = self.engine.doc.operations.len() + 1;
-            let cut = operations::OperationPreset::Cut;
-            self.run_command(Command::Document(DocumentCommand::OperationCreate {
-                name: format!("{} {n}", cut.label()),
-                kind: cut.kind(),
-                settings: Default::default(),
-                color: None,
-                icon: Some(cut.icon_name().to_string()),
-                members,
-            }));
         }
     }
 
@@ -5841,178 +6546,358 @@ impl StencilApp {
     pub fn operations_panel(&mut self, ui: &mut egui::Ui) {
         use stencilcraft_ui_egui::layers;
 
-        let mut events: Vec<ListEvent<OpKey>> = Vec::new();
+        let mut events: Vec<CollectionEvent<OpKey, RowEvent>> = Vec::new();
         let swatch_click: std::cell::RefCell<Option<(u64, egui::Response)>> =
             std::cell::RefCell::new(None);
-        let hammer_click: std::cell::RefCell<Option<(usize, egui::Response)>> =
+        let hammer_click: std::cell::RefCell<Option<usize>> = std::cell::RefCell::new(None);
+        let unlink_click: std::cell::RefCell<Option<u64>> = std::cell::RefCell::new(None);
+        let op_menu_click: std::cell::RefCell<Option<(u64, egui::Response)>> =
             std::cell::RefCell::new(None);
+        let member_remove: std::cell::RefCell<Option<(u64, u64)>> = std::cell::RefCell::new(None);
+        let lock_click: std::cell::RefCell<Option<(u64, bool)>> = std::cell::RefCell::new(None);
         let mut bulk: Option<BulkKind> = None;
+        let mut add_to_current = false;
 
         let doc = &self.engine.doc;
         let op_count = doc.operations.len();
-        let mut row_infos: Vec<RowInfo<OpKey>> = Vec::with_capacity(op_count);
+        let mut op_rows: Vec<OpRowInfo> = Vec::with_capacity(op_count);
         let mut visuals: Vec<(OpKey, RowVisual)> = Vec::with_capacity(op_count);
         for (index, op) in doc.operations.iter().enumerate() {
             let key = OpKey::Op(index);
-            row_infos.push(RowInfo::leaf(key));
+            let open = self.open_ops.contains(&op.id);
+            op_rows.push(OpRowInfo {
+                key,
+                depth: 0,
+                has_children: !op.members.is_empty(),
+                open,
+            });
             let mut detail = op.kind_name().to_string();
             if let Some(n) = layers::pass_number(doc, index) {
                 detail = format!("Pass {n} · {detail}");
             }
+            let profile =
+                operations::operation_profile(op, &self.prefs.profiles, &self.detached_ops);
             detail = format!(
-                "{detail} · {} members · {}% @ {} mm/min",
+                "{detail} · {} members · {}% @ {} mm/min · Profile {}",
                 op.members.len(),
                 op.settings.power,
-                op.settings.speed_mm_per_min
+                op.settings.speed_mm_per_min,
+                profile.unwrap_or("none")
             );
+            let swatch = operations::matching_profile(op, &self.prefs.profiles)
+                .map(operations::profile_color)
+                .unwrap_or_else(|| stencilcraft_ui_egui::operation_swatch_color(op, self.theme));
             visuals.push((
                 key,
                 RowVisual {
                     label: op.name.clone(),
                     detail,
                     icon: Some(operation_icon(op)),
-                    eye: Some(op.visible),
-                    swatch: Some(stencilcraft_ui_egui::operation_swatch_color(op, self.theme)),
+                    swatch: Some(swatch),
                     dimmed: !op.visible,
                 },
             ));
+            if open {
+                for &shape in &op.members {
+                    let member = OpKey::Member { op: op.id, shape };
+                    op_rows.push(OpRowInfo {
+                        key: member,
+                        depth: 1,
+                        has_children: false,
+                        open: false,
+                    });
+                    visuals.push((
+                        member,
+                        RowVisual {
+                            label: format!("#{shape}"),
+                            detail: String::new(),
+                            icon: Some(IconId::new("spline")),
+                            swatch: None,
+                            dimmed: false,
+                        },
+                    ));
+                }
+            }
         }
         let mut selection = std::mem::take(&mut self.op_selection);
-        let selected_keys: Vec<OpKey> = selection.items.clone();
+        let source = OpSource {
+            rows: &op_rows,
+            doc,
+            hidden_ops: &self.hidden_ops,
+        };
 
-        Panel::new("stencilcraft-operations-panel")
-            .footer_label("Operation actions")
-            .footer(|ui| {
-                PanelFooter::show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
+        Panel::new("Operations")
+            .footer(|ui, _| {
+                ui.horizontal_wrapped(|ui| {
+                    if Button::new("New operation from all selected")
+                        .size(ControlSize::Sm)
+                        .show(ui)
+                        .response
+                        .clicked()
+                    {
+                        bulk = Some(BulkKind::AllSelected);
+                    }
+                    ui.menu_button("More new operation actions", |ui| {
                         for kind in [
-                            BulkKind::ByColour,
-                            BulkKind::AllSelected,
                             BulkKind::EachSelected,
+                            BulkKind::AllSelected,
+                            BulkKind::ByColour,
                         ] {
-                            if ui
-                                .add(Button::new(kind.label()).size(ControlSize::Sm))
-                                .clicked()
-                            {
+                            if ui.button(kind.label()).clicked() {
                                 bulk = Some(kind);
+                                ui.close();
                             }
                         }
                     });
+                    if Button::new("Add selected to current operation")
+                        .size(ControlSize::Sm)
+                        .show(ui)
+                        .response
+                        .on_hover_text("Add the selected shapes to the current operation")
+                        .clicked()
+                    {
+                        add_to_current = true;
+                    }
                 });
             })
-            .show(ui, |ui| {
-                let _ = SectionHeader::new("operations-list-header", "Operations")
-                    .collapsible(false)
-                    .show(ui, |_| {});
-                let out = List::new("operations-list", "Operations", row_infos.as_slice())
-                    .tree(true)
-                    .selection(&mut selection)
-                    .show(ui, |_, &key| {
-                        let visual = visuals.iter().find(|(k, _)| *k == key).map(|(_, v)| v);
-                        let mut row =
-                            ListRow::new(key, visual.map(|v| v.label.clone()).unwrap_or_default());
-                        if let Some(v) = visual {
-                            if !v.detail.is_empty() {
-                                row = row.detail(v.detail.clone());
-                            }
-                            if let Some(icon) = v.icon {
-                                row = row.icon(icon);
-                            }
-                            if let Some(on) = v.eye {
-                                row = row.toggle(ToggleColumn::eye(
-                                    format!("Visibility {}", v.label),
-                                    on,
-                                ));
-                            }
-                            // View-only filter toggle (second column): hides the operation's
-                            // shapes in the geometry panel without touching the document.
-                            if let OpKey::Op(index) = key
-                                && let Some(op) = doc.operations.get(index)
-                            {
-                                let filtered = self.hidden_ops.contains(&op.id);
-                                row = row.toggle(ToggleColumn::new(
-                                    format!("Filter {}", v.label),
-                                    Icon::Eye,
-                                    Icon::EyeOff,
-                                    !filtered,
-                                ));
-                            }
-                            // Colour swatch: opens the colour picker for this operation.
-                            if let (Some(col), OpKey::Op(index)) = (v.swatch, key)
-                                && let Some(op) = doc.operations.get(index)
-                            {
-                                let hit = &swatch_click;
-                                row = row.trailing_item(16.0, move |ui| {
-                                    let (rect, resp) = ui.allocate_exact_size(
-                                        egui::vec2(12.0, 12.0),
-                                        egui::Sense::click(),
-                                    );
-                                    ui.painter().rect_filled(rect, 2.0, col);
-                                    if resp.clicked() {
-                                        *hit.borrow_mut() = Some((op.id, resp.clone()));
+            .show(ui, |ui, _| {
+                let _ = Section::new("Operations")
+                    .id_salt("operations-list-header")
+                    .show(ui, |ui, _| {
+                        let out = List::new("Operations")
+                            .id_salt("operations-list")
+                            .selection(Bind::bound(&mut selection))
+                            .columns(vec![
+                                ColumnSpec::toggle(
+                                    EYE_COLUMN,
+                                    "Visibility",
+                                    ToggleColumn::default(),
+                                ),
+                                ColumnSpec::toggle(
+                                    FILTER_COLUMN,
+                                    "Filter",
+                                    ToggleColumn::default(),
+                                ),
+                                ColumnSpec::new(
+                                    NAME_COLUMN,
+                                    "Name",
+                                    craft_behavior::ColumnWidth::fill(1.0),
+                                ),
+                            ])
+                            .show_items(ui, &source, &mut |key, icx| {
+                                let visual =
+                                    visuals.iter().find(|(k, _)| *k == *key).map(|(_, v)| v);
+                                let (eye, filter_on) = match *key {
+                                    OpKey::Op(index) => doc
+                                        .operations
+                                        .get(index)
+                                        .map(|op| (op.visible, !self.hidden_ops.contains(&op.id)))
+                                        .unwrap_or_default(),
+                                    OpKey::Member { .. } => (false, false),
+                                };
+                                let mut row = ListRow::new(
+                                    visual.map(|v| v.label.clone()).unwrap_or_default(),
+                                )
+                                .cells(icx.cells())
+                                .toggle(ToggleCell::eye(EYE_COLUMN, eye))
+                                .toggle(ToggleCell::eye(FILTER_COLUMN, filter_on));
+                                if let Some(v) = visual {
+                                    if !v.detail.is_empty() {
+                                        row = row.detail(v.detail.clone());
                                     }
-                                });
-                            }
-                            // Hammer on an operation row: a new pass over the same members.
-                            {
-                                let OpKey::Op(index) = key;
-                                let hit = &hammer_click;
-                                let label = v.label.clone();
-                                row = row.trailing_item(20.0, move |ui| {
-                                    let btn = ui.add(
-                                        IconButton::new(
-                                            Icon::Settings,
-                                            format!("New operation from {label}"),
+                                    if let Some(icon) = &v.icon {
+                                        row = row.icon(IconSpec::svg(icon.clone()));
+                                    }
+                                    // Colour swatch: opens the colour picker for this operation.
+                                    if let (Some(col), OpKey::Op(index)) = (v.swatch, *key)
+                                        && let Some(op) = doc.operations.get(index)
+                                    {
+                                        let hit = &swatch_click;
+                                        let name = op.name.clone();
+                                        let id = op.id;
+                                        row = row.trailing_field(
+                                            Swatch::new(format!("Colour {name}"), Srgba::from(col)),
+                                            move |out| {
+                                                if out.response.clicked() {
+                                                    *hit.borrow_mut() = Some((id, out.response));
+                                                }
+                                            },
+                                        );
+                                    }
+                                    // Linked profile: a link glyph unlinks without changing settings.
+                                    if let OpKey::Op(index) = *key
+                                        && let Some(op) = doc.operations.get(index)
+                                        && let Some(name) = operations::operation_profile(
+                                            op,
+                                            &self.prefs.profiles,
+                                            &self.detached_ops,
                                         )
-                                        .size(ControlSize::Sm),
-                                    );
-                                    if btn.clicked() {
-                                        *hit.borrow_mut() = Some((index, btn));
+                                    {
+                                        let hit = &unlink_click;
+                                        let id = op.id;
+                                        row = row.trailing_field(
+                                            IconButton::new(IconId::new("link"))
+                                                .label(format!("Unlink Profile {name}"))
+                                                .size(ControlSize::Sm),
+                                            move |out| {
+                                                if out.response.clicked() {
+                                                    *hit.borrow_mut() = Some(id);
+                                                }
+                                            },
+                                        );
                                     }
-                                });
-                            }
-                            row = row.selected(selected_keys.contains(&key)).dimmed(v.dimmed);
-                        }
-                        row
+                                    // Lock toggle stays visible on the operation row.
+                                    if let OpKey::Op(index) = *key
+                                        && let Some(op) = doc.operations.get(index)
+                                    {
+                                        let hit = &lock_click;
+                                        let id = op.id;
+                                        let locked = op.locked;
+                                        let name = op.name.clone();
+                                        row = row.trailing_field(
+                                            IconButton::new(IconId::new("lock"))
+                                                .label(format!(
+                                                    "{} {name}",
+                                                    if locked { "Unlock" } else { "Lock" }
+                                                ))
+                                                .size(ControlSize::Sm),
+                                            move |out| {
+                                                if out.response.clicked() {
+                                                    *hit.borrow_mut() = Some((id, !locked));
+                                                }
+                                            },
+                                        );
+                                    }
+                                    // Row actions: rename, settings, kind, lock, move, delete.
+                                    if let OpKey::Op(index) = *key
+                                        && let Some(op) = doc.operations.get(index)
+                                    {
+                                        let hit = &op_menu_click;
+                                        let id = op.id;
+                                        let label = v.label.clone();
+                                        row = row.trailing_field(
+                                            IconButton::new(IconId::new("ellipsis"))
+                                                .label(format!("Actions for {label}"))
+                                                .size(ControlSize::Sm),
+                                            move |out| {
+                                                if out.response.clicked() {
+                                                    *hit.borrow_mut() = Some((id, out.response));
+                                                }
+                                            },
+                                        );
+                                    }
+                                    // Hammer on an operation row: a new pass over the same members.
+                                    if let OpKey::Op(index) = *key {
+                                        let hit = &hammer_click;
+                                        let label = v.label.clone();
+                                        row = row.trailing_field(
+                                            IconButton::new(IconId::new("settings"))
+                                                .label(format!("New operation from {label}"))
+                                                .size(ControlSize::Sm),
+                                            move |out| {
+                                                if out.response.clicked() {
+                                                    *hit.borrow_mut() = Some(index);
+                                                }
+                                            },
+                                        );
+                                    }
+                                    // A member row removes its shape from the operation.
+                                    if let OpKey::Member { op, shape } = *key {
+                                        let hit = &member_remove;
+                                        let name = doc
+                                            .operations
+                                            .iter()
+                                            .find(|entry| entry.id == op)
+                                            .map(|entry| entry.name.clone())
+                                            .unwrap_or_default();
+                                        row = row.trailing_field(
+                                            IconButton::new(IconId::new("trash"))
+                                                .label(format!("Remove #{shape} from {name}"))
+                                                .size(ControlSize::Sm),
+                                            move |out| {
+                                                if out.response.clicked() {
+                                                    *hit.borrow_mut() = Some((op, shape));
+                                                }
+                                            },
+                                        );
+                                    }
+                                    if v.dimmed {
+                                        row = row.ink(RowInk::Dimmed);
+                                    }
+                                }
+                                row
+                            });
+                        events.extend(out.events);
                     });
-                events.extend(out.events);
             });
 
         self.op_selection = selection;
 
-        for ev in events {
-            if let ListEvent::Row(RowEvent::Toggle(
-                EditEvent::Commit { value, .. } | EditEvent::Set { value, .. },
-            )) = ev
-            {
-                let OpKey::Op(index) = value.row;
-                if let Some(op) = self.engine.doc.operations.get(index) {
-                    if value.column == 0 {
-                        self.run_command(Command::Document(DocumentCommand::OperationSetVisible {
-                            id: op.id,
-                            visible: value.on,
-                        }));
-                    } else if value.column == 1 {
-                        // View-only filter: never persisted into the document.
-                        if value.on {
-                            self.hidden_ops.remove(&op.id);
-                        } else {
-                            self.hidden_ops.insert(op.id);
-                        }
-                    });
-            });
-        match footer_picked.and_then(|i| footer_picks.get(i).copied()) {
-            Some(LayerFooter::Add) => add_layer = true,
-            Some(LayerFooter::Delete) => delete_layer = true,
-            Some(LayerFooter::Move(from, to)) => move_layer = Some((from, to)),
-            None => {}
+        if add_to_current {
+            self.add_selected_to_current_operation();
         }
-        for (id, column, on) in shape_toggles {
-            self.run_command(if column == 0 {
-                Command::ShapesSetHidden {
-                    ids: vec![id],
-                    hidden: !on,
+        if let Some(id) = unlink_click.into_inner() {
+            self.detached_ops.insert(id);
+            self.status = "unlinked operation from its profile".to_string();
+        }
+        if let Some((id, anchor)) = op_menu_click.into_inner() {
+            self.op_menu = Some((id, anchor));
+            self.op_menu_open = true;
+        }
+        if let Some((op, shape)) = member_remove.into_inner() {
+            self.run_command(Command::Document(DocumentCommand::OperationRemoveMembers {
+                id: op,
+                ids: vec![shape],
+            }));
+        }
+        if let Some((id, locked)) = lock_click.into_inner() {
+            self.run_command(Command::Document(DocumentCommand::OperationSetLocked {
+                id,
+                locked,
+            }));
+        }
+
+        for ev in events {
+            match ev {
+                CollectionEvent::Open(change) => {
+                    if let OpKey::Op(index) = change.key
+                        && let Some(op) = self.engine.doc.operations.get(index)
+                    {
+                        if change.open {
+                            self.open_ops.insert(op.id);
+                        } else {
+                            self.open_ops.remove(&op.id);
+                        }
+                    }
                 }
+                CollectionEvent::Activate(OpKey::Member { shape, .. }) => {
+                    self.set_selection(vec![shape]);
+                }
+                CollectionEvent::Toggle(
+                    EditEvent::Commit { after, .. } | EditEvent::Set { after, .. },
+                ) => {
+                    let OpKey::Op(index) = after.key else {
+                        continue;
+                    };
+                    if let Some(op) = self.engine.doc.operations.get(index) {
+                        if after.column == EYE_COLUMN {
+                            self.run_command(Command::Document(
+                                DocumentCommand::OperationSetVisible {
+                                    id: op.id,
+                                    visible: after.on,
+                                },
+                            ));
+                        } else if after.column == FILTER_COLUMN {
+                            // View-only filter: never persisted into the document.
+                            if after.on {
+                                self.hidden_ops.remove(&op.id);
+                            } else {
+                                self.hidden_ops.insert(op.id);
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         if let Some((id, anchor)) = swatch_click.into_inner() {
@@ -6027,7 +6912,7 @@ impl StencilApp {
             self.color_popup_dirty = false;
             self.color_popup = Some((id, anchor));
         }
-        if let Some((index, _anchor)) = hammer_click.into_inner()
+        if let Some(index) = hammer_click.into_inner()
             && let Some(op) = self.engine.doc.operations.get(index).cloned()
         {
             let n = self.engine.doc.operations.len() + 1;
@@ -6053,7 +6938,9 @@ impl StencilApp {
             self.status = "select shapes first".to_string();
             return;
         }
-        if shapes.len() as u32 > self.prefs.bulk_confirm_threshold {
+        if kind == BulkKind::ByColour {
+            self.appearance_open = true;
+        } else if shapes.len() as u32 > self.prefs.bulk_confirm_threshold {
             self.pending_bulk = Some(PendingBulk { kind, shapes });
         } else {
             self.run_bulk(kind, &shapes);
@@ -6078,6 +6965,121 @@ impl StencilApp {
         );
     }
 
+    /// The appearance grouping popup: group the selection by stroke, fill or
+    /// both, then create one operation per colour (GEO-07).
+    fn appearance_dialog(&mut self, ui: &mut egui::Ui) {
+        if !self.appearance_open {
+            return;
+        }
+        let mut open = self.appearance_open;
+        let mut mode = self.appearance_mode;
+        let mut chosen: Option<Vec<u64>> = None;
+        let modes = [
+            Entry::new(AppearanceMode::Stroke, "Stroke"),
+            Entry::new(AppearanceMode::Fill, "Fill"),
+            Entry::new(AppearanceMode::Both, "Both"),
+        ];
+        let shown = Dialog::new("New operation by appearance")
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("Cancel", DialogRole::Cancel)])
+            .show(ui, |ui, _| {
+                let _ = Select::new("Appearance", Bind::bound(&mut mode), &modes).show(ui);
+                let mut groups: Vec<(String, Vec<u64>)> = Vec::new();
+                for id in &self.selected_shapes {
+                    let Some(shape) = self.engine.doc.get_shape(*id) else {
+                        continue;
+                    };
+                    let stroke = shape.production.line_color.clone();
+                    let fill = shape.production.fill_color.clone();
+                    let label = match mode {
+                        AppearanceMode::Stroke => {
+                            format!("Stroke {}", stroke.as_deref().unwrap_or("none"))
+                        }
+                        AppearanceMode::Fill => {
+                            format!("Fill {}", fill.as_deref().unwrap_or("none"))
+                        }
+                        AppearanceMode::Both => format!(
+                            "Both {} / {}",
+                            stroke.as_deref().unwrap_or("none"),
+                            fill.as_deref().unwrap_or("none")
+                        ),
+                    };
+                    match groups.iter_mut().find(|(name, _)| *name == label) {
+                        Some((_, ids)) => ids.push(*id),
+                        None => groups.push((label, vec![*id])),
+                    }
+                }
+                if groups.is_empty() {
+                    let _ = Text::new("Select shapes first")
+                        .shade(Shade::Muted)
+                        .show(ui);
+                }
+                for (label, ids) in groups {
+                    if Button::new(label).size(ControlSize::Sm).show(ui).clicked() {
+                        chosen = Some(ids);
+                    }
+                }
+            });
+        self.appearance_open = open;
+        self.appearance_mode = mode;
+        if let Some(ids) = chosen {
+            self.set_selection(ids.clone());
+            self.run_command(Command::Document(DocumentCommand::OperationCreate {
+                name: "Cut".to_string(),
+                kind: stencilcraft_doc::OperationKind::Cut,
+                settings: Default::default(),
+                color: None,
+                icon: Some(operations::OperationPreset::Cut.icon_name().to_string()),
+                members: ids,
+            }));
+            self.appearance_open = false;
+        } else if shown.output.closed.is_some() {
+            self.appearance_open = false;
+        }
+    }
+
+    /// The "Choose an operation" dialog (OP-07).
+    fn assign_operation_dialog(&mut self, ui: &mut egui::Ui) {
+        if !self.assign_dialog {
+            return;
+        }
+        let ops: Vec<(u64, String, bool)> = self
+            .engine
+            .doc
+            .operations
+            .iter()
+            .map(|op| (op.id, op.name.clone(), op.locked))
+            .collect();
+        let mut chosen = None;
+        let mut open = self.assign_dialog;
+        let shown = Dialog::new("Choose an operation")
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("Cancel", DialogRole::Cancel)])
+            .show(ui, |ui, _| {
+                let _ = Text::new("Choose an operation").show(ui);
+                for (id, name, locked) in &ops {
+                    if !*locked
+                        && Button::new(format!("Add to {name}"))
+                            .size(ControlSize::Sm)
+                            .show(ui)
+                            .clicked()
+                    {
+                        chosen = Some(*id);
+                    }
+                }
+            });
+        self.assign_dialog = open;
+        if let Some(id) = chosen {
+            self.run_command(Command::Document(DocumentCommand::OperationAddMembers {
+                id,
+                ids: self.selected_shapes.clone(),
+            }));
+            self.assign_dialog = false;
+        } else if shown.output.closed.is_some() {
+            self.assign_dialog = false;
+        }
+    }
+
     /// The confirm gate for bulk creation over the threshold: "Create N
     /// operations? Continue?" (D-07).
     fn bulk_confirm_dialog(&mut self, ui: &mut egui::Ui) {
@@ -6086,22 +7088,27 @@ impl StencilApp {
         };
         let n = pending.kind.plan(&self.engine.doc, &pending.shapes).len();
         let count = pending.shapes.len();
-        let shown = Dialog::new("bulk-confirm", format!("Create {n} operations?"))
-            .footer(Footer::standard().ok("Continue").cancel("Cancel"))
-            .show(ui.ctx(), &mut self.bulk_dialog, &mut (), |ui, ()| {
-                ui.add(
-                    Text::new(format!(
-                        "Create {n} operations over {count} shapes? Continue?"
-                    ))
-                    .content(Content::Muted),
-                );
+        let mut open = self.bulk_dialog_open;
+        let shown = Dialog::new(format!("Create {n} operations?"))
+            .opened(Bind::bound(&mut open))
+            .buttons([
+                FooterButton::new("Continue", DialogRole::Accept),
+                FooterButton::new("Cancel", DialogRole::Cancel),
+            ])
+            .show(ui, |ui, _| {
+                Text::new(format!(
+                    "Create {n} operations over {count} shapes? Continue?"
+                ))
+                .shade(Shade::Muted)
+                .show(ui);
             });
-        if shown.outcome == Some(Outcome::Ok) {
+        self.bulk_dialog_open = open;
+        if shown.output.picked == Some(0) {
             let kind = pending.kind;
             let shapes = pending.shapes.clone();
             self.pending_bulk = None;
             self.run_bulk(kind, &shapes);
-        } else if shown.closed {
+        } else if shown.output.closed.is_some() {
             self.pending_bulk = None;
         }
     }
@@ -6113,9 +7120,7 @@ impl StencilApp {
         let Some((shape, anchor)) = self.tag_popup.clone() else {
             return;
         };
-        let open_cmd = self
-            .tag_popup_open
-            .then_some(egui::SetOpenCommand::Bool(true));
+        let mut open = self.tag_popup_open;
         self.tag_popup_open = false;
         #[derive(Clone, Copy, PartialEq)]
         enum TagAction {
@@ -6127,7 +7132,7 @@ impl StencilApp {
         }
         let doc = &self.engine.doc;
         let tags = layers::operation_tags(doc, shape);
-        let entries: Vec<MenuEntry<TagAction>> = tags
+        let entries: Vec<(String, TagAction)> = tags
             .iter()
             .filter_map(|i| doc.operations.get(*i))
             .flat_map(|op| {
@@ -6135,23 +7140,20 @@ impl StencilApp {
                 let name = &op.name;
                 let filtered = self.hidden_ops.contains(&op.id);
                 [
-                    MenuItem::new(
+                    (
                         format!("Remove #{shape} from {name}"),
                         TagAction::Remove(op.id),
-                    )
-                    .into(),
-                    MenuItem::new(
+                    ),
+                    (
                         format!("{} {name}", if op.visible { "Hide" } else { "Show" }),
                         TagAction::ToggleVisible(op.id),
-                    )
-                    .into(),
-                    MenuItem::new(
+                    ),
+                    (
                         format!("Select members of {name}"),
                         TagAction::SelectMembers(op.id),
-                    )
-                    .into(),
+                    ),
                     // View-only filter, never persisted into the document (D-09).
-                    MenuItem::new(
+                    (
                         format!(
                             "{} {name} from the geometry view",
                             if filtered { "Show" } else { "Hide" }
@@ -6161,13 +7163,22 @@ impl StencilApp {
                         } else {
                             TagAction::Filter(op.id)
                         },
-                    )
-                    .into(),
+                    ),
                 ]
             })
             .collect();
-        let shown = Menu::new(&entries).show(ui, egui::Popup::menu(&anchor).open_memory(open_cmd));
-        if let Some(action) = shown.chosen {
+        let mut chosen = None;
+        let _ = Menu::new("Operation tags")
+            .opened_by(&anchor, Trigger::Press)
+            .open(Bind::bound(&mut open))
+            .show(ui, |ui, _| {
+                for (label, action) in &entries {
+                    if MenuItem::new(label.clone()).show(ui).ran {
+                        chosen = Some(*action);
+                    }
+                }
+            });
+        if let Some(action) = chosen {
             match action {
                 TagAction::Remove(op_id) => {
                     self.run_command(Command::Document(DocumentCommand::OperationRemoveMembers {
@@ -6207,10 +7218,275 @@ impl StencilApp {
                 }
             }
             self.tag_popup = None;
-        } else if shown.open {
+        } else if open {
             self.tag_popup = Some((shape, anchor));
         } else {
             self.tag_popup = None;
+        }
+    }
+
+    fn operation_menu_popup(&mut self, ui: &mut egui::Ui) {
+        let Some((id, anchor)) = self.op_menu.clone() else {
+            return;
+        };
+        let Some((index, op)) = self
+            .engine
+            .doc
+            .operations
+            .iter()
+            .enumerate()
+            .find(|(_, op)| op.id == id)
+            .map(|(i, op)| (i, op.clone()))
+        else {
+            self.op_menu = None;
+            return;
+        };
+        let mut open = self.op_menu_open;
+        self.op_menu_open = false;
+        #[derive(Clone, Copy, PartialEq)]
+        enum Act {
+            Rename,
+            Settings,
+            Kind(stencilcraft_doc::OperationKind),
+            Lock(bool),
+            Up,
+            Down,
+            Delete,
+        }
+        let mut entries: Vec<(String, Act)> = Vec::new();
+        entries.push((format!("Rename {}", op.name), Act::Rename));
+        entries.push((format!("Settings {}", op.name), Act::Settings));
+        for preset in operations::OperationPreset::ALL {
+            entries.push((
+                format!("Set kind {} for {}", preset.label(), op.name),
+                Act::Kind(preset.kind()),
+            ));
+        }
+        entries.push((
+            format!("{} {}", if op.locked { "Unlock" } else { "Lock" }, op.name),
+            Act::Lock(!op.locked),
+        ));
+        if index > 0 {
+            entries.push((format!("Move up {}", op.name), Act::Up));
+        }
+        if index + 1 < self.engine.doc.operations.len() {
+            entries.push((format!("Move down {}", op.name), Act::Down));
+        }
+        entries.push((format!("Delete operation {}", op.name), Act::Delete));
+
+        let mut chosen = None;
+        let _ = Menu::new("Operation actions")
+            .opened_by(&anchor, Trigger::Press)
+            .open(Bind::bound(&mut open))
+            .show(ui, |ui, _| {
+                for (label, action) in &entries {
+                    if MenuItem::new(label.clone()).show(ui).ran {
+                        chosen = Some(*action);
+                    }
+                }
+            });
+        if let Some(action) = chosen {
+            match action {
+                Act::Rename => {
+                    self.op_rename_text = op.name.clone();
+                    self.op_rename = Some((id, anchor));
+                    self.op_rename_open = true;
+                }
+                Act::Settings => {
+                    self.op_settings = Some((id, anchor));
+                    self.op_settings_open = true;
+                }
+                Act::Kind(kind) => {
+                    self.run_command(Command::Document(DocumentCommand::OperationSetKind {
+                        id,
+                        kind,
+                    }));
+                }
+                Act::Lock(locked) => {
+                    self.run_command(Command::Document(DocumentCommand::OperationSetLocked {
+                        id,
+                        locked,
+                    }));
+                }
+                Act::Up => {
+                    self.run_command(Command::Document(DocumentCommand::OperationMove {
+                        from: index,
+                        to: index - 1,
+                    }));
+                }
+                Act::Down => {
+                    self.run_command(Command::Document(DocumentCommand::OperationMove {
+                        from: index,
+                        to: index + 1,
+                    }));
+                }
+                Act::Delete => {
+                    self.run_command(Command::Document(DocumentCommand::OperationDelete { id }));
+                }
+            }
+            self.op_menu = None;
+        } else if open {
+            self.op_menu = Some((id, anchor));
+        } else {
+            self.op_menu = None;
+        }
+    }
+
+    fn operation_settings_popup(&mut self, ui: &mut egui::Ui) {
+        let Some((id, anchor)) = self.op_settings.clone() else {
+            return;
+        };
+        let Some(op) = self
+            .engine
+            .doc
+            .operations
+            .iter()
+            .find(|op| op.id == id)
+            .cloned()
+        else {
+            self.op_settings = None;
+            return;
+        };
+        let mut open = self.op_settings_open;
+        self.op_settings_open = false;
+
+        let mut kind = op.kind;
+        let mut settings = op.settings.clone();
+        let kind_entries: Vec<Entry<stencilcraft_doc::OperationKind>> =
+            operations::OperationPreset::ALL
+                .iter()
+                .map(|preset| Entry::new(preset.kind(), preset.label()))
+                .collect();
+        let _ = Menu::new("Operation settings")
+            .opened_by(&anchor, Trigger::Press)
+            .open(Bind::bound(&mut open))
+            .show(ui, |ui, _| {
+                let _ = Select::new("Kind", Bind::bound(&mut kind), &kind_entries).show(ui);
+                let number = |ui: &mut egui::Ui,
+                              label: &str,
+                              value: &mut f64,
+                              range: std::ops::RangeInclusive<f64>,
+                              unit: &str| {
+                    let _ = Text::new(label.to_owned()).show(ui);
+                    let (shown, range, unit, per) = panels::in_display(*value, range, unit);
+                    let edit = NumberField::new(label.to_owned(), Bind::given(Some(shown)))
+                        .id_salt(label.to_owned())
+                        .range(range)
+                        .max_decimals(3)
+                        .unit(panels::unit_text(unit))
+                        .show(ui);
+                    if let Some(v) = live_number(&edit.events) {
+                        *value = v / per;
+                    }
+                };
+                ui.horizontal(|ui| number(ui, "Power", &mut settings.power, 0.0..=100.0, "{n}%"));
+                ui.horizontal(|ui| {
+                    number(
+                        ui,
+                        "Speed",
+                        &mut settings.speed_mm_per_min,
+                        0.0..=100_000.0,
+                        "{n} mm/min",
+                    )
+                });
+                ui.horizontal(|ui| {
+                    let _ = Text::new("Passes").show(ui);
+                    let mut passes = settings.passes as f64;
+                    let edit = NumberField::new("Passes", Bind::given(Some(passes)))
+                        .range(1.0..=100.0)
+                        .max_decimals(0)
+                        .show(ui);
+                    if let Some(v) = live_number(&edit.events) {
+                        passes = v;
+                        settings.passes = passes.round().max(1.0) as u32;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    number(
+                        ui,
+                        "Focus",
+                        &mut settings.focus_mm,
+                        -100.0..=100.0,
+                        "{n} mm",
+                    )
+                });
+                ui.horizontal(|ui| number(ui, "Kerf", &mut settings.kerf_mm, 0.0..=10.0, "{n} mm"));
+            });
+
+        if kind != op.kind {
+            self.run_command(Command::Document(DocumentCommand::OperationSetKind {
+                id,
+                kind,
+            }));
+        }
+        if settings != op.settings {
+            self.run_command(Command::Document(DocumentCommand::OperationSetSettings {
+                id,
+                settings,
+            }));
+        }
+        if open {
+            self.op_settings = Some((id, anchor));
+        } else {
+            self.op_settings = None;
+        }
+    }
+
+    fn operation_rename_popup(&mut self, ui: &mut egui::Ui) {
+        let Some((id, anchor)) = self.op_rename.clone() else {
+            return;
+        };
+        let mut open = self.op_rename_open;
+        self.op_rename_open = false;
+
+        let mut text = std::mem::take(&mut self.op_rename_text);
+        let mut commit = false;
+        let mut cancel = false;
+        let _ = Menu::new("Rename operation")
+            .opened_by(&anchor, Trigger::Press)
+            .open(Bind::bound(&mut open))
+            .show(ui, |ui, _| {
+                let _ = Text::new("Operation name").show(ui);
+                let _ = craft_ui::text::TextField::new("Operation name", Bind::bound(&mut text))
+                    .show(ui);
+                if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    commit = true;
+                }
+                ui.horizontal(|ui| {
+                    if Button::new("Rename")
+                        .size(ControlSize::Sm)
+                        .show(ui)
+                        .clicked()
+                    {
+                        commit = true;
+                    }
+                    if Button::new("Cancel")
+                        .size(ControlSize::Sm)
+                        .show(ui)
+                        .clicked()
+                    {
+                        cancel = true;
+                    }
+                });
+            });
+
+        if commit {
+            let name = text.trim();
+            if name.is_empty() {
+                self.op_rename_text = text;
+                self.op_rename = Some((id, anchor));
+                return;
+            }
+            self.run_command(Command::Document(DocumentCommand::OperationRename {
+                id,
+                name: name.to_string(),
+            }));
+            self.op_rename = None;
+        } else if cancel || !open {
+            self.op_rename = None;
+        } else {
+            self.op_rename_text = text;
+            self.op_rename = Some((id, anchor));
         }
     }
 
@@ -6221,6 +7497,7 @@ impl StencilApp {
             return;
         };
         let mut clear = false;
+        let mut close = false;
         let shown = egui::Popup::menu(&anchor).show(|ui| {
             let name = self
                 .engine
@@ -6230,13 +7507,47 @@ impl StencilApp {
                 .find(|op| op.id == id)
                 .map(|op| op.name.clone())
                 .unwrap_or_else(|| "operation".to_string());
-            ui.label(format!("Colour of {name}"));
+            let _ = Text::new(format!("Colour of {name}")).show(ui);
+            let _ = Text::new("Hex").show(ui);
             let resp = ui.color_edit_button_srgba(&mut self.color_popup_value);
             if resp.changed() {
                 self.color_popup_dirty = true;
             }
-            if ui.button("Clear colour").clicked() {
+            egui::Grid::new("operation-palette")
+                .num_columns(8)
+                .spacing([2.0, 2.0])
+                .show(ui, |ui| {
+                    for (index, code) in OPERATION_PALETTE.iter().enumerate() {
+                        let color = stencilcraft_ui_egui::parse_hex_colour(code)
+                            .unwrap_or(egui::Color32::WHITE);
+                        let picked = Swatch::new(
+                            format!("Palette colour {}", index + 1),
+                            Srgba::from(color),
+                        )
+                        .show(ui)
+                        .clicked;
+                        if picked {
+                            self.color_popup_value = color;
+                            self.color_popup_dirty = true;
+                        }
+                        if (index + 1) % 8 == 0 {
+                            ui.end_row();
+                        }
+                    }
+                });
+            if Button::new("Clear colour")
+                .size(ControlSize::Sm)
+                .show(ui)
+                .clicked()
+            {
                 clear = true;
+            }
+            if Button::new("Close")
+                .size(ControlSize::Sm)
+                .show(ui)
+                .clicked()
+            {
+                close = true;
             }
         });
         if clear {
@@ -6245,7 +7556,7 @@ impl StencilApp {
                 color: None,
             }));
             self.color_popup = None;
-        } else if shown.is_some() {
+        } else if shown.is_some() && !close {
             self.color_popup = Some((id, anchor));
         } else {
             if self.color_popup_dirty {
@@ -6351,6 +7662,15 @@ impl StencilApp {
                     });
                 });
             });
+        }
+        if !self.selected_shapes.is_empty()
+            && Button::new("Add to operation")
+                .size(ControlSize::Sm)
+                .show(ui)
+                .response
+                .clicked()
+        {
+            self.assign_dialog = true;
         }
         let mat_entries: Vec<Entry<stencilcraft_machine::Mat>> = MAT_CHOICES
             .iter()

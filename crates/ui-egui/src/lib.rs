@@ -5,6 +5,8 @@
 //! depends on the app crate; the app depends on this crate and calls
 //! [`paint_document`] with an [`egui::Painter`].
 
+pub mod layers;
+
 /// Theme selection shared by the workspace chrome and canvas renderer.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ColorTheme {
