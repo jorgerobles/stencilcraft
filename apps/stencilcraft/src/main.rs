@@ -30,7 +30,7 @@ use craft_ui::patterns::panels::Inspector;
 use craft_ui::pickers::{ReferencePoint, Select};
 use craft_ui::primitives::IconSpec;
 use craft_ui::sections::{DialogRole, FooterButton, Panel, Section};
-use craft_ui::text::NumberField;
+use craft_ui::text::{NumberField, TextField};
 use craft_ui::value_drag::{Slider, SliderScale};
 use panels::LocaleNumbers;
 use std::sync::Arc;
@@ -1796,14 +1796,6 @@ enum BulkKind {
 }
 
 impl BulkKind {
-    fn label(self) -> &'static str {
-        match self {
-            Self::ByColour => "New operation by appearance",
-            Self::AllSelected => "New operation: all selected",
-            Self::EachSelected => "New operation: each selected",
-        }
-    }
-
     /// The operations this action creates over `shapes`, as (name, color, members).
     fn plan(
         self,
@@ -6637,18 +6629,26 @@ impl StencilApp {
                     {
                         bulk = Some(BulkKind::AllSelected);
                     }
-                    ui.menu_button("More new operation actions", |ui| {
-                        for kind in [
-                            BulkKind::EachSelected,
-                            BulkKind::AllSelected,
-                            BulkKind::ByColour,
-                        ] {
-                            if ui.button(kind.label()).clicked() {
-                                bulk = Some(kind);
-                                ui.close();
-                            }
-                        }
-                    });
+                    let more = Button::new("More new operation actions")
+                        .size(ControlSize::Sm)
+                        .show(ui)
+                        .response;
+                    let entries = [
+                        Entry::new("each", "New operation: each selected"),
+                        Entry::new("all", "New operation: all selected"),
+                        Entry::new("appearance", "New operation by appearance"),
+                    ];
+                    if let Some(kind) = Menu::new("More new operation actions")
+                        .opened_by(&more, Trigger::Press)
+                        .pick(ui, &entries)
+                        .picked
+                    {
+                        bulk = Some(match kind {
+                            "each" => BulkKind::EachSelected,
+                            "all" => BulkKind::AllSelected,
+                            _ => BulkKind::ByColour,
+                        });
+                    }
                     if Button::new("Add selected to current operation")
                         .size(ControlSize::Sm)
                         .show(ui)
@@ -7638,31 +7638,6 @@ impl StencilApp {
     }
 
     pub fn inspector(&mut self, ui: &mut egui::Ui) {
-        // UI-07: the effective operation of the current selection, read-only —
-        // the first operation in pass order containing the first selected shape,
-        // or "Unassigned" when it has none.
-        let doc = &self.engine.doc;
-        let effective: Option<(Option<stencilcraft_doc::Operation>, String)> = self
-            .selected_shapes
-            .first()
-            .copied()
-            .map(|id| match doc.operation_of_shape(id) {
-                Some(op) => (Some(op.clone()), op.name.clone()),
-                None => (None, "Unassigned".to_string()),
-            });
-        if let Some((op, source)) = effective {
-            let op_text = op.as_ref().map(operation_label).unwrap_or("—".to_string());
-            let _ = SectionHeader::new("inspector-operation", "Operation").show(ui, |ui| {
-                PropertyGroup::new("inspector-operation-group").show(ui, |ui| {
-                    PropertyRow::word("Operation").show(ui, |ui, _| {
-                        ui.add(Text::new(op_text).content(Content::Muted))
-                    });
-                    PropertyRow::word("Source").show(ui, |ui, _| {
-                        ui.add(Text::new(source).content(Content::Muted))
-                    });
-                });
-            });
-        }
         if !self.selected_shapes.is_empty()
             && Button::new("Add to operation")
                 .size(ControlSize::Sm)
