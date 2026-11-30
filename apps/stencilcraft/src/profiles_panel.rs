@@ -164,10 +164,17 @@ impl StencilApp {
             }
         }
         if extract {
-            let added =
+            let found =
                 operations::extract_profiles(&mut self.prefs.profiles, &self.engine.doc.operations);
             self.save_prefs();
-            self.status = format!("extracted {added} profile(s)");
+            self.status = if found.ids_exhausted {
+                format!(
+                    "extracted {} profile(s); no profile id is left for more",
+                    found.added
+                )
+            } else {
+                format!("extracted {} profile(s)", found.added)
+            };
         }
         if import {
             self.import_profiles();
@@ -305,7 +312,7 @@ impl StencilApp {
         match parsed {
             Some(profiles) => {
                 let mut added = 0;
-                let mut next_id = self.prefs.profiles.iter().map(|p| p.id).max().unwrap_or(0);
+                let mut skipped = 0;
                 for mut profile in profiles {
                     let key = operations::profile_key(profile.kind, &profile.settings);
                     if self
@@ -317,8 +324,11 @@ impl StencilApp {
                         continue;
                     }
                     if profile.id == 0 || self.prefs.profiles.iter().any(|p| p.id == profile.id) {
-                        next_id += 1;
-                        profile.id = next_id;
+                        let Some(id) = operations::next_profile_id(&self.prefs.profiles) else {
+                            skipped += 1;
+                            continue;
+                        };
+                        profile.id = id;
                     }
                     if profile.color.is_empty() {
                         profile.color = "#9aa0a6".to_string();
@@ -327,7 +337,11 @@ impl StencilApp {
                     added += 1;
                 }
                 self.save_prefs();
-                self.status = format!("imported {added} profile(s)");
+                self.status = if skipped > 0 {
+                    format!("imported {added} profile(s); {skipped} skipped, no profile id left")
+                } else {
+                    format!("imported {added} profile(s)")
+                };
             }
             None => self.status = "could not import profiles".to_string(),
         }

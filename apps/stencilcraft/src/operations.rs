@@ -101,6 +101,55 @@ mod tests {
             assert!(!preset.icon_name().is_empty());
         }
     }
+
+    fn profile(id: u64) -> Profile {
+        Profile {
+            id,
+            name: format!("P{id}"),
+            kind: OperationKind::Cut,
+            settings: Default::default(),
+            color: "#000000".to_string(),
+        }
+    }
+
+    fn engrave_op() -> stencilcraft_doc::Operation {
+        stencilcraft_doc::Operation {
+            id: 1,
+            name: "Engrave".to_string(),
+            kind: OperationKind::Engrave,
+            settings: Default::default(),
+            color: None,
+            visible: true,
+            locked: false,
+            members: Vec::new(),
+            icon: None,
+        }
+    }
+
+    #[test]
+    fn extracting_with_the_id_space_used_up_adds_nothing() {
+        let mut profiles = vec![profile(u64::MAX)];
+        let found = extract_profiles(&mut profiles, &[engrave_op()]);
+        assert_eq!(
+            found,
+            Extraction {
+                added: 0,
+                ids_exhausted: true
+            }
+        );
+        assert_eq!(profiles.len(), 1);
+        let mut profiles = vec![profile(MAX_PROFILE_ID)];
+        assert!(extract_profiles(&mut profiles, &[engrave_op()]).ids_exhausted);
+        assert_eq!(profiles.len(), 1);
+    }
+
+    #[test]
+    fn extracted_profiles_get_fresh_nonzero_ids() {
+        let mut profiles = vec![profile(7)];
+        let found = extract_profiles(&mut profiles, &[engrave_op()]);
+        assert_eq!(found.added, 1);
+        assert_eq!(profiles.last().map(|p| p.id), Some(8));
+    }
 }
 
 /// A reusable operation preset: a kind plus its settings, stored in the app
@@ -172,10 +221,38 @@ pub fn profile_key(
     serde_json::to_string(&(kind, settings)).unwrap_or_default()
 }
 
+/// The largest profile id: profiles are stored in TOML, whose integers are signed 64-bit.
+const MAX_PROFILE_ID: u64 = i64::MAX as u64;
+
+/// The next free profile id after the highest in `profiles`, or `None` when the id space
+/// is used up. Id 0 is reserved and never handed out.
+pub fn next_profile_id(profiles: &[Profile]) -> Option<u64> {
+    let next = profiles
+        .iter()
+        .map(|p| p.id)
+        .max()
+        .unwrap_or(0)
+        .checked_add(1)?;
+    (next <= MAX_PROFILE_ID).then_some(next)
+}
+
+/// What [`extract_profiles`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Extraction {
+    /// Profiles added to the library.
+    pub added: usize,
+    /// Extraction stopped early because no profile id was left to hand out.
+    pub ids_exhausted: bool,
+}
+
 /// Extract a profile from every operation whose kind+settings are not already
-/// in the library. Returns how many were added; a name taken by an existing
-/// profile falls back to `Perfil (N)`.
-pub fn extract_profiles(profiles: &mut Vec<Profile>, ops: &[stencilcraft_doc::Operation]) -> usize {
+/// in the library. A name taken by an existing profile falls back to
+/// `Perfil (N)`. When no id is left the extraction stops without adding an
+/// invalid profile.
+pub fn extract_profiles(
+    profiles: &mut Vec<Profile>,
+    ops: &[stencilcraft_doc::Operation],
+) -> Extraction {
     let mut added = 0;
     for op in ops {
         if op.kind == stencilcraft_doc::OperationKind::Guide {
@@ -188,6 +265,12 @@ pub fn extract_profiles(profiles: &mut Vec<Profile>, ops: &[stencilcraft_doc::Op
         {
             continue;
         }
+        let Some(id) = next_profile_id(profiles) else {
+            return Extraction {
+                added,
+                ids_exhausted: true,
+            };
+        };
         let mut name = op.name.clone();
         if profiles.iter().any(|p| p.name == name) {
             let mut n = 1;
@@ -200,7 +283,6 @@ pub fn extract_profiles(profiles: &mut Vec<Profile>, ops: &[stencilcraft_doc::Op
                 n += 1;
             }
         }
-        let id = profiles.iter().map(|p| p.id).max().unwrap_or(0) + 1;
         profiles.push(Profile {
             id,
             name,
@@ -210,7 +292,10 @@ pub fn extract_profiles(profiles: &mut Vec<Profile>, ops: &[stencilcraft_doc::Op
         });
         added += 1;
     }
-    added
+    Extraction {
+        added,
+        ids_exhausted: false,
+    }
 }
 
 /// The profile an operation is linked to, if any: same kind and settings and
