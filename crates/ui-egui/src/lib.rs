@@ -780,12 +780,20 @@ fn shape_visual(
     view: &View,
     kerf_preview: bool,
     palette: Palette,
+    colours: &[(u64, egui::Color32)],
 ) -> (egui::Color32, f32) {
     let op = doc.operation_of_shape(shape_id);
     let line_color = if kerf_preview {
         // The compensated-contours preview: a different line colour so a user can
         // tell what the machine will actually trace.
         palette.kerf_line
+    } else if let Some(shown) = op.and_then(|op| {
+        colours
+            .iter()
+            .find(|(id, _)| *id == op.id)
+            .map(|(_, colour)| *colour)
+    }) {
+        shown
     } else if let Some([r, g, b]) = op
         .and_then(|op| op.color.as_deref())
         .and_then(stencilcraft_doc::canvas::parse_hex_color)
@@ -928,9 +936,20 @@ pub fn paint_document(
             .filter_map(|id| doc.get_shape(*id))
             .filter(|shape| !shape.hidden)
         {
-            let (mut color, mut width) =
-                shape_visual(doc, shape.id, view, options.kerf_preview, palette);
-            if !options.kerf_preview
+            let (mut color, mut width) = shape_visual(
+                doc,
+                shape.id,
+                view,
+                options.kerf_preview,
+                palette,
+                &selection.operation_colours,
+            );
+            // Shapes assigned to an operation show the operation's colour; a
+            // per-shape production colour only stands in for unassigned shapes,
+            // as in the former UI.
+            let unassigned = doc.operation_of_shape(shape.id).is_none();
+            if unassigned
+                && !options.kerf_preview
                 && let Some(line) = shape
                     .production
                     .line_color
@@ -939,7 +958,8 @@ pub fn paint_document(
             {
                 color = line;
             }
-            if !options.outline_view
+            if unassigned
+                && !options.outline_view
                 && let Some(fill) = shape
                     .production
                     .fill_color
@@ -1629,6 +1649,9 @@ pub struct SelectionState {
     pub highlighted_shapes: Vec<u64>,
     /// The highlighted operation is locked: dim its overlay.
     pub highlight_dimmed: bool,
+    /// Display colours that replace an operation's own: an operation linked to a profile
+    /// is drawn in the profile's colour. Keyed by operation id; nothing is written back.
+    pub operation_colours: Vec<(u64, egui::Color32)>,
 }
 
 /// A visible selection gesture painted over the canvas.
@@ -2509,8 +2532,8 @@ mod tests {
         let id = doc.layers[0].members[0];
         let view = View::default();
         let palette = Palette::for_theme(ColorTheme::Dark);
-        let (plain_col, _) = shape_visual(&doc, id, &view, false, palette);
-        let (kerf_col, _) = shape_visual(&doc, id, &view, true, palette);
+        let (plain_col, _) = shape_visual(&doc, id, &view, false, palette, &[]);
+        let (kerf_col, _) = shape_visual(&doc, id, &view, true, palette, &[]);
         assert_ne!(plain_col, kerf_col);
     }
 
