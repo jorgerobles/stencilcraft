@@ -82,59 +82,67 @@ impl StencilApp {
             add_to_current,
             selection,
         } = pass;
-        let OpHits {
-            swatch_click,
-            rename_f2,
-            rename_click,
-            settings_click,
-            delete_click,
-            row_action,
-            member_remove,
-        } = hits;
         self.op_selection = selection;
 
         if add_to_current {
             self.add_selected_to_current_operation();
         }
-        if let Some((id, index, act, anchor)) = row_action.into_inner() {
-            match act {
-                OpAct::Rename => {
-                    self.op_rename_text = self
-                        .engine
-                        .doc
-                        .operations
-                        .get(index)
-                        .map(|op| op.name.clone())
-                        .unwrap_or_default();
-                    self.op_rename = Some((id, anchor));
-                    self.op_rename_open = true;
-                }
-                OpAct::Settings => {
-                    self.op_settings = Some((id, anchor));
-                    self.op_settings_open = true;
-                }
-                OpAct::Kind(kind) => self.set_operation_kind(id, kind),
-                OpAct::Up => self.run_command(Command::Document(DocumentCommand::OperationMove {
-                    from: index,
-                    to: index - 1,
-                })),
-                OpAct::Down => {
-                    self.run_command(Command::Document(DocumentCommand::OperationMove {
-                        from: index,
-                        to: index + 1,
-                    }))
-                }
-                OpAct::Delete => {
-                    self.run_command(Command::Document(DocumentCommand::OperationDelete { id }))
-                }
-            }
+        if let Some((id, index, act, anchor)) = hits.row_action.take() {
+            self.apply_row_action(id, index, act, anchor);
         }
-        if let Some((op, shape)) = member_remove.into_inner() {
+        if let Some((op, shape)) = hits.member_remove.take() {
             self.run_command(Command::Document(DocumentCommand::OperationRemoveMembers {
                 id: op,
                 ids: vec![shape],
             }));
         }
+        self.apply_operation_events(ui, events);
+        self.apply_operation_clicks(&hits);
+        if let Some(kind) = bulk {
+            self.request_bulk(kind);
+        }
+        self.move_selected_operation(ui);
+    }
+
+    /// Applies the right-click action chosen on an operation row.
+    fn apply_row_action(&mut self, id: u64, index: usize, act: OpAct, anchor: egui::Response) {
+        match act {
+            OpAct::Rename => {
+                self.op_rename_text = self
+                    .engine
+                    .doc
+                    .operations
+                    .get(index)
+                    .map(|op| op.name.clone())
+                    .unwrap_or_default();
+                self.op_rename = Some((id, anchor));
+                self.op_rename_open = true;
+            }
+            OpAct::Settings => {
+                self.op_settings = Some((id, anchor));
+                self.op_settings_open = true;
+            }
+            OpAct::Kind(kind) => self.set_operation_kind(id, kind),
+            OpAct::Up => self.run_command(Command::Document(DocumentCommand::OperationMove {
+                from: index,
+                to: index - 1,
+            })),
+            OpAct::Down => self.run_command(Command::Document(DocumentCommand::OperationMove {
+                from: index,
+                to: index + 1,
+            })),
+            OpAct::Delete => {
+                self.run_command(Command::Document(DocumentCommand::OperationDelete { id }))
+            }
+        }
+    }
+
+    /// Applies the list events collected while the Operations list drew.
+    fn apply_operation_events(
+        &mut self,
+        ui: &egui::Ui,
+        events: Vec<CollectionEvent<OpKey, RowEvent>>,
+    ) {
         for ev in events {
             match ev {
                 CollectionEvent::Open(change) => {
@@ -183,30 +191,7 @@ impl StencilApp {
                     if let Some(ShapesDrag(ids)) = payload.get::<ShapesDrag>() {
                         self.add_shapes_to_operation(target, ids);
                     } else if let Some(drag) = payload.get::<MembersDrag>() {
-                        // Shift (or the platform copy key) adds without removing from the source.
-                        let shift = ui.input(|i| i.modifiers.shift);
-                        let copy = matches!(op, craft_behavior::DropOperation::Copy) || shift;
-                        let members: Vec<(u64, u64)> = match drag.grabbed {
-                            Some(grabbed) if shift => vec![grabbed],
-                            _ => drag.members.clone(),
-                        };
-                        let mut by_source: std::collections::BTreeMap<u64, Vec<u64>> =
-                            std::collections::BTreeMap::new();
-                        for (from, shape) in members {
-                            if from != target {
-                                by_source.entry(from).or_default().push(shape);
-                            }
-                        }
-                        for (from, ids) in by_source {
-                            self.run_command(Command::Document(
-                                DocumentCommand::OperationMoveMembers {
-                                    from,
-                                    to: target,
-                                    ids,
-                                    copy,
-                                },
-                            ));
-                        }
+                        self.move_members_to_operation(ui, drag, op, target);
                     }
                 }
                 CollectionEvent::Toggle(
@@ -250,7 +235,43 @@ impl StencilApp {
                 _ => {}
             }
         }
-        if let Some((id, anchor)) = swatch_click.into_inner() {
+    }
+
+    /// Drops dragged member rows onto an operation; shift or the copy key adds without removing.
+    fn move_members_to_operation(
+        &mut self,
+        ui: &egui::Ui,
+        drag: &MembersDrag,
+        op: craft_behavior::DropOperation,
+        target: u64,
+    ) {
+        // Shift (or the platform copy key) adds without removing from the source.
+        let shift = ui.input(|i| i.modifiers.shift);
+        let copy = matches!(op, craft_behavior::DropOperation::Copy) || shift;
+        let members: Vec<(u64, u64)> = match drag.grabbed {
+            Some(grabbed) if shift => vec![grabbed],
+            _ => drag.members.clone(),
+        };
+        let mut by_source: std::collections::BTreeMap<u64, Vec<u64>> =
+            std::collections::BTreeMap::new();
+        for (from, shape) in members {
+            if from != target {
+                by_source.entry(from).or_default().push(shape);
+            }
+        }
+        for (from, ids) in by_source {
+            self.run_command(Command::Document(DocumentCommand::OperationMoveMembers {
+                from,
+                to: target,
+                ids,
+                copy,
+            }));
+        }
+    }
+
+    /// Applies the swatch, settings, delete and rename clicks recorded during the draw pass.
+    fn apply_operation_clicks(&mut self, hits: &OpHits) {
+        if let Some((id, anchor)) = hits.swatch_click.take() {
             self.color_popup_value = self
                 .engine
                 .doc
@@ -263,31 +284,31 @@ impl StencilApp {
             self.color_popup_open = true;
             self.color_popup = Some((id, anchor));
         }
-        if let Some((id, anchor)) = settings_click.into_inner() {
+        if let Some((id, anchor)) = hits.settings_click.take() {
             self.op_settings = Some((id, anchor));
             self.op_settings_open = true;
         }
-        if let Some(id) = delete_click.into_inner() {
+        if let Some(id) = hits.delete_click.take() {
             self.run_command(Command::Document(DocumentCommand::OperationDelete { id }));
         }
-        if let Some((index, anchor)) = rename_f2.into_inner()
+        if let Some((index, anchor)) = hits.rename_f2.take()
             && let Some(op) = self.engine.doc.operations.get(index)
         {
             self.op_rename_text = op.name.clone();
             self.op_rename = Some((op.id, anchor));
             self.op_rename_open = true;
         }
-        if let Some((id, anchor)) = rename_click.into_inner()
+        if let Some((id, anchor)) = hits.rename_click.take()
             && let Some(op) = self.engine.doc.operations.iter().find(|op| op.id == id)
         {
             self.op_rename_text = op.name.clone();
             self.op_rename = Some((id, anchor));
             self.op_rename_open = true;
         }
-        if let Some(kind) = bulk {
-            self.request_bulk(kind);
-        }
-        // Ctrl+[ / Ctrl+] move the selected operation up or down the pass order.
+    }
+
+    /// Ctrl+[ and Ctrl+] move the selected operation up or down the pass order.
+    fn move_selected_operation(&mut self, ui: &egui::Ui) {
         if let Some(OpKey::Op(index)) = self.op_selection.lead {
             let up = ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::OpenBracket));
             let down =
