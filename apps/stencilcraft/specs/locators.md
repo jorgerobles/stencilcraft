@@ -8,7 +8,7 @@ confirm with CodeGraph before relying on them.
 | --- | --- | --- |
 | "panel de geometría" | `Tree` labelled `Geometry` | `geometry_panel.rs` `geometry_panel` |
 | "fila del grupo / de la forma" | `TreeItem` whose label starts with the name (`outer, 3 shapes`, `#2`) | `rows.rs` `push_shape_row` |
-| "las etiquetas de operación de una forma" | `Label` `Operation {name} on #{id}` (contextual: opens that operation's actions) | `geometry_panel.rs` `geometry_panel` trailing cluster |
+| "las etiquetas de operación de una forma" | `Button` `{name} operation on #{id}` (the accessible name starts with the painted operation name; contextual: opens that operation's actions) | `geometry_panel.rs` `geometry_panel` trailing cluster |
 | "el desbordamiento de etiquetas" | `Button` `More operations for #{id}`; one `MenuItem` submenu per operation after the first three pills | `operation_popovers.rs` `tag_overflow_popup` |
 | "quitar una forma de una operación" | menu item `Remove #{shape} from {operation}` | `operation_popovers.rs` `tag_overflow_popup` |
 | "ocultar/mostrar una operación" | menu item `Hide|Show {operation}` (document visibility) | `operation_popovers.rs` `tag_overflow_popup` |

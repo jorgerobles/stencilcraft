@@ -344,7 +344,7 @@ impl StencilApp {
             // Paints just the name; the full phrase stays the
             // accessible name.
             row = row.trailing_field(
-                Button::new(format!("Operation {name} on {label}"))
+                Button::new(format!("{name} operation on {label}"))
                     .painted(name.clone())
                     .size(ControlSize::Sm)
                     .tint(tint),

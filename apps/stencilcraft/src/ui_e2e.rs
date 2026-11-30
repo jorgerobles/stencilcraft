@@ -785,7 +785,7 @@ fn tag_overflow_removes_membership() {
     click(&mut h, "New operation from all selected");
     let op = h.state().engine.doc.operations.last().expect("op").clone();
 
-    click(&mut h, &format!("Operation {} on #1", op.name));
+    click(&mut h, &format!("{} operation on #1", op.name));
     click_menu(&mut h, &format!("Remove #1 from {}", op.name));
 
     let doc = &h.state().engine.doc;

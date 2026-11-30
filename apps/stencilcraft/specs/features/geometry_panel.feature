@@ -45,7 +45,7 @@ Feature: Geometry panel
   Scenario: operation tags are contextual pills
     Given a nested fixture with groups "outer" and "inner"
     And all groups are expanded
-    When I click "Operation cut on #1"
+    When I click "cut operation on #1"
     Then "Remove #1 from cut" is on screen
     And "Operations of #1" is not on screen
 

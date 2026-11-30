@@ -521,7 +521,7 @@ fn step(w: &mut World, text: &str) -> Result<(), String> {
             .last()
             .map(|op| op.name.clone())
             .ok_or("there is no operation to remove membership from")?;
-        click(w.h(), &format!("Operation {name} on #{id}"));
+        click(w.h(), &format!("{name} operation on #{id}"));
         click_menu(w.h(), &format!("Remove #{id} from {name}"));
         return Ok(());
     }
