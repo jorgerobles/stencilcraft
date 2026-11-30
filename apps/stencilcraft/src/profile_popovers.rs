@@ -1,4 +1,5 @@
-use crate::{StencilApp, colour_picker_body, live_number, operations, panels};
+use crate::operation_popovers::colour_picker_body;
+use crate::{StencilApp, live_number, operations, panels};
 use craft_theme::ControlSize;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
