@@ -122,7 +122,40 @@ Decimal phases appear between their surrounding integers in numeric order.
   3. The kittest harness and `specs.rs` import what they use and no longer depend on a glob import of the crate root.
   4. `docs/adr/0002-ui-module-structure.md` records the state of the code that is not ours, a target module map, an extraction order, the risks, and the trigger for a library-crate split, and changes no code.
   5. `AGENTS.md` (Layout) and `docs/development.md` describe the new modules.
-**Plans**: TBD
+**Plans**: 11 plans, strictly sequential (one worktree; the move plans share `main.rs`). Method: `02.2-MOVE-PROTOCOL.md`; verification helper `verify-move.sh`; map `02.2-VALIDATION.md`. Baseline is red (4 Gherkin scenarios, clippy lints), so acceptance is "identical to the saved baseline". Phases 3, 5 and 6 must branch from the UI port branch only after Phase 2.2 is complete (their plans cite the new module files).
+
+**Wave 1**
+- [ ] 02.2-01-PLAN.md — lint commits for code we wrote (specs.rs, ui-egui if ours) and the saved baseline
+
+**Wave 2**
+- [ ] 02.2-02-PLAN.md — move the kittest harness to `ui_e2e.rs`, then row keys/sources/drag payloads to `rows.rs`
+
+**Wave 3**
+- [ ] 02.2-03-PLAN.md — move `operation_actions.rs` (incl. `select_exact`), then `bulk.rs`
+
+**Wave 4**
+- [ ] 02.2-04-PLAN.md — move `profiles_panel.rs` (with import/export), then `profile_popovers.rs`
+
+**Wave 5**
+- [ ] 02.2-05-PLAN.md — move `operation_popovers.rs` (with `colour_picker_body`), then `geometry_panel.rs`
+
+**Wave 6**
+- [ ] 02.2-06-PLAN.md — move `operations_panel.rs` (largest, ~640 lines) and audit REFAC-01
+
+**Wave 7**
+- [ ] 02.2-07-PLAN.md — named imports in `specs.rs`/`ui_e2e.rs` (REFAC-03); misplaced comment fix
+
+**Wave 8**
+- [ ] 02.2-08-PLAN.md — split `geometry_panel` into named steps (REFAC-05)
+
+**Wave 9**
+- [ ] 02.2-09-PLAN.md — split `operations_panel` into named steps, two commits (REFAC-05)
+
+**Wave 10**
+- [ ] 02.2-10-PLAN.md — ADR 0002 for the code that is not ours (REFAC-04)
+
+**Wave 11**
+- [ ] 02.2-11-PLAN.md — AGENTS.md Layout, development.md, specs pointers, phase gate vs baseline (REFAC-06)
 
 ### Phase 3: Per-Operation Laser Output
 **Goal**: A persisted job emits laser G-code per operation — power, feed, and passes — with the same shape cut in multiple ordered passes and identical bytes from every surface.
@@ -261,7 +294,7 @@ Phases execute in numeric order: 1 → 2 → 2.1 → 2.2 → 3 → 4, with Phase
 | 1. Operation-First Document Model | 4/4 | Complete | 2026-11-24 |
 | 2. Layer/Operations UI and Assignment | 5/5 | Complete | 2026-11-24 |
 | 2.1. Geometry/Operations Separation (INSERTED) | 3/3 | Complete    | 2026-11-25 |
-| 2.2. UI Module Decomposition (INSERTED) | 0/TBD | Context captured (auto discuss done) | - |
+| 2.2. UI Module Decomposition (INSERTED) | 0/11 | Planned | - |
 | 3. Per-Operation Laser Output | 0/10 | Replanned (OUT-06, OUT-07 added) | - |
 | 4. Job Planning and Laser Features | 0/TBD | Not started | - |
 | 5. Shape Compaction (Nesting) | 0/TBD | Context captured | - |

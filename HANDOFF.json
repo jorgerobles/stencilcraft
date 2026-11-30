@@ -1,6 +1,6 @@
 {
   "version": "1.0",
-  "timestamp": "2026-11-30T15:37:44.003Z",
+  "timestamp": "2026-11-30T17:21:50.474Z",
   "source": "auto-postool",
   "partial": true,
   "phase": "03",
@@ -8,23 +8,58 @@
   "phase_dir": ".planning/phases/03-per-operation-laser-output",
   "plan": null,
   "task": null,
-  "total_tasks": 3,
+  "total_tasks": 10,
   "status": "auto-checkpoint",
   "completed_tasks": [],
   "remaining_tasks": [
     {
       "id": "01",
-      "name": "Task 1: resolve step + operation-major emit_job wired end to end",
+      "name": "Task 1: Verify the git recipe, create the branch, write the ADR stub",
       "status": "not_started"
     },
     {
       "id": "02",
-      "name": "Task 1: Cross-surface byte-parity golden test (CLI vs in-process emit_job)",
+      "name": "Task 1: Dispatch crate with behaviour tests first",
       "status": "not_started"
     },
     {
       "id": "03",
-      "name": "Task 1: resolve integration tests — ordering, membership, unassigned exclusion, dangling bindings",
+      "name": "Task 1: Definitions, definition-aware extraction, safe idempotent migration (pure functions)",
+      "status": "not_started"
+    },
+    {
+      "id": "04",
+      "name": "Task 1: Writer::set_passes in craft-libs with tests",
+      "status": "not_started"
+    },
+    {
+      "id": "05",
+      "name": "(",
+      "status": "not_started"
+    },
+    {
+      "id": "06",
+      "name": "Task 1: Three-surface parity test (red), then CLI and MCP on export_report",
+      "status": "not_started"
+    },
+    {
+      "id": "07",
+      "name": "Task 1: Save, reload, re-export round trip (OUT-04)",
+      "status": "not_started"
+    },
+    {
+      "id": "08",
+      "name": "Task 1: new_profile_from_definition and the selectable pair list",
+      "status": "not_started"
+    },
+    {
+      "id": "09",
+      "name": "Task 1: Operator merges the craft-libs PR",
+      "status": "not_started"
+    },
+    {
+      "id": "10",
+      "name": "Task 1: Operator decisions on ownership and on non-laser tools",
       "status": "not_started"
     }
   ],

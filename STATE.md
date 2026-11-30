@@ -101,7 +101,9 @@ Recent decisions affecting current work:
 ## Deferred Items
 
 - LaserWeb-style operation types (sweep/hatch fill, inside/outside offset cut, raster): agreed approach is simple behaviour specs written from first principles and public docs, no reading of the AGPL source. Not started; follow Phase 3 and the kerf decision.
-- Kerf: stored per operation but only the document value is applied; decision pending (per operation recommended).
+- Kerf: operator decision 2026-11-30: kerf belongs to the TOOL (cutter), not to the operation or the document. Today it is stored per operation but only the document value is applied. Not yet in any phase; to be placed with the tool/strategy work (candidate: tool definition in Phase 3 follow-up).
+- Operator answers 2026-11-30 (Phase 3 plan 03-10): 1A (StencilCraft owns the output pipeline) and 2A (Score, Draw, Punch, PrintThenCut skipped with a warning). The ADR still has to be written at execution.
+- Order: Phase 2.2 (UI module decomposition) runs first so the feature branch is clean for Phases 3, 5 and 6.
 - Make -> USB path walks `doc.layers`, not operations.
 
 Items acknowledged and deferred at milestone close, most recent first:

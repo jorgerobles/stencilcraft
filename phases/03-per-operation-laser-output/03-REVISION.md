@@ -86,3 +86,10 @@ Waves after this revision: 1: 03-01. 2: 03-02, 03-03, 03-10. 3: 03-04, 03-08. 4:
 | W-d | "Byte-equal" for unreadable prefs entries replaced by "parsed-value equal, nothing readable lost" (JSON-string fallback kept) in 03-03 and here; TOML re-serialisation does not preserve bytes |
 | W-e | 03-01: use 0003 unless it exists; never 0002 (Phase 2.2 reserves 0002-ui-module-structure.md) |
 | Info 2 | 03-04 Task 2 stops if craft-libs origin/main craft-gcode API differs from fdef1e0 usage |
+
+
+## Operator answers (2026-11-30)
+
+Given in session by the operator: **Decision 1 = 1A** (StencilCraft owns the pipeline), **Decision 2 = 2A** (Score, Draw, Punch and PrintThenCut are skipped with a warning). Plan 03-10 Task 1 is therefore answered; Task 2 still writes ADR 0003 quoting both answers with this date, and the guard steps in 03-04/05/06/09 proceed once it is committed. ROADMAP criterion 1 becomes "each laser operation's own ..." (update by the operator at ADR time).
+
+Kerf: the operator says it is a property of the tool, not of the operation. It is outside Phase 3 requirements; recorded in STATE.md for a later phase.
