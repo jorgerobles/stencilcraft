@@ -84,7 +84,7 @@ profiles are shared by every document and survive restarts. The default library
 is Cut, Score and Engrave with default settings and a colour (no Guide, no `New
 profile`); imported or extracted profiles get a fresh id and a fallback colour.
 
-Each row is `[link + count] [colour well] [Profile {name}] [description] [cog]`.
+Each row is `[link + count] [colour well] [{name} profile] [description] [cog]`.
 The colour well is a `craft_ui::controls::Swatch` labelled `Profile colour
 {name}`: clicking it opens the same popover as the operation well (shared
 `ColorTarget`) and writes the new `Profile.color` as `#rrggbb` to the library

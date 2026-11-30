@@ -1094,7 +1094,7 @@ fn step(w: &mut World, text: &str) -> Result<(), String> {
         };
     }
     if let Some(name) = between(text, "the profile row for \"", "\" shows a description") {
-        let button = has(w.h(), &format!("Profile {name}"));
+        let button = has(w.h(), &format!("{name} profile"));
         let description = has_label_containing(w.h(), "mm/min");
         return if button && description {
             Ok(())

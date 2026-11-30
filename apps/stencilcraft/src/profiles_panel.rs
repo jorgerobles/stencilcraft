@@ -104,9 +104,9 @@ impl StencilApp {
                                 if swatch.clicked {
                                     recolor_click = Some((index, swatch.response));
                                 }
-                                // Visible text is the bare name; the accessible name keeps
-                                // the "Profile" prefix the contract and screen readers use.
-                                if Button::new(format!("Profile {name}"))
+                                // Visible text is the bare name; the accessible name starts
+                                // with it and names the control's role after.
+                                if Button::new(format!("{name} profile"))
                                     .painted(name.clone())
                                     .variant(Variant::GHOST)
                                     .size(ControlSize::Sm)
