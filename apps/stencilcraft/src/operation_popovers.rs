@@ -183,15 +183,7 @@ impl StencilApp {
                     }));
                 }
                 TagAction::SelectMembers(op_id) => {
-                    let members = self
-                        .engine
-                        .doc
-                        .operations
-                        .iter()
-                        .find(|op| op.id == op_id)
-                        .map(|op| op.members.clone())
-                        .unwrap_or_default();
-                    self.set_selection(members);
+                    self.select_operation_members(op_id);
                 }
             }
             self.tag_popup = None;

@@ -51,6 +51,20 @@ impl StencilApp {
         self.selected_shapes = selected;
     }
 
+    /// Select exactly the shapes of operation `op_id`. Group mates outside the operation
+    /// stay unselected, and hidden or locked members are skipped.
+    pub(crate) fn select_operation_members(&mut self, op_id: u64) {
+        let members = self
+            .engine
+            .doc
+            .operations
+            .iter()
+            .find(|op| op.id == op_id)
+            .map(|op| op.members.clone())
+            .unwrap_or_default();
+        self.select_exact(members);
+    }
+
     pub(crate) fn selected_operation_ids(&self) -> Vec<u64> {
         self.op_selection
             .items
@@ -129,5 +143,55 @@ impl StencilApp {
             })
             .map(|op| (op.id, self.operation_colour(op)))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selecting_members_leaves_group_mates_outside_the_operation_unselected() {
+        let mut app = StencilApp::new(None);
+        for x in [0.0, 20.0] {
+            app.run_command(Command::ShapeAddRect {
+                x,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            });
+        }
+        app.run_command(Command::Document(DocumentCommand::GroupCreate {
+            ids: vec![1, 2],
+            groups: Vec::new(),
+            name: "G".to_string(),
+        }));
+        app.run_command(Command::Document(DocumentCommand::OperationCreate {
+            name: "Cut".to_string(),
+            kind: stencilcraft_doc::OperationKind::Cut,
+            settings: Default::default(),
+            color: None,
+            icon: None,
+            members: vec![1],
+        }));
+        let op = app
+            .engine
+            .doc
+            .operations
+            .last()
+            .map(|op| op.id)
+            .unwrap_or(0);
+        assert_eq!(
+            app.engine
+                .doc
+                .operations
+                .last()
+                .map(|op| op.members.clone()),
+            Some(vec![1])
+        );
+
+        app.select_operation_members(op);
+
+        assert_eq!(app.selected_shapes, vec![1]);
     }
 }
