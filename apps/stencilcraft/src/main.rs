@@ -20,7 +20,7 @@ use craft_ui::buttons::{Button, IconButton, ToggleButton};
 use craft_ui::choice::{Checkbox, Swatch};
 use craft_ui::contract::{
     CollectionEvent, ColumnSpec, Entry, Props as _, Show as _, ShowCollection as _,
-    ShowContainer as _, ToggleColumn, Trigger,
+    ShowContainer as _, ToggleColumn, Trigger, request_rename,
 };
 use craft_ui::dialog::Dialog;
 use craft_ui::display::{Divider, Shade, Text};
@@ -1896,6 +1896,9 @@ pub struct StencilApp {
     pub geo_selection: Selection<GeoKey>,
     /// The operations list's selection.
     pub op_selection: Selection<OpKey>,
+    /// The operation whose members are highlighted on the canvas (double-click).
+    /// A separate overlay: it never changes `selected_shapes`.
+    pub operation_highlight: Option<u64>,
     /// Operation ids whose member rows are expanded.
     pub open_ops: std::collections::BTreeSet<u64>,
     /// Operation ids explicitly unlinked from a matching profile (OP-03).
@@ -1911,20 +1914,10 @@ pub struct StencilApp {
     pub profile_edit_open: bool,
     /// The open profile colour popup: the profile index and its anchor.
     pub profile_color_popup: Option<(usize, egui::Response)>,
-    /// The open operation-actions menu: the operation id and its anchor.
-    pub op_menu: Option<(u64, egui::Response)>,
-    /// One-frame open command for the operation menu.
-    pub op_menu_open: bool,
     /// The operation settings popover: the operation id and its anchor.
     pub op_settings: Option<(u64, egui::Response)>,
     /// One-frame open command for the settings popover.
     pub op_settings_open: bool,
-    /// The rename popover: the operation id and its anchor.
-    pub op_rename: Option<(u64, egui::Response)>,
-    /// One-frame open command for the rename popover.
-    pub op_rename_open: bool,
-    /// Working operation name while the rename popover is open.
-    pub op_rename_text: String,
     /// A bulk action waiting for its confirm gate (D-07).
     pub pending_bulk: Option<PendingBulk>,
     /// Whether the bulk confirm dialog is open.
@@ -2319,6 +2312,7 @@ impl StencilApp {
             entered_group: None,
             geo_selection: Selection::default(),
             op_selection: Selection::default(),
+            operation_highlight: None,
             open_ops: Default::default(),
             detached_ops: Default::default(),
             pending_profile_link: None,
@@ -2326,13 +2320,8 @@ impl StencilApp {
             profile_edit: None,
             profile_edit_open: false,
             profile_color_popup: None,
-            op_menu: None,
-            op_menu_open: false,
             op_settings: None,
             op_settings_open: false,
-            op_rename: None,
-            op_rename_open: false,
-            op_rename_text: String::new(),
             pending_bulk: None,
             bulk_dialog_open: false,
             appearance_open: false,
@@ -2765,10 +2754,43 @@ impl StencilApp {
     }
 
     pub fn run_command(&mut self, command: Command) {
+        let is_document = matches!(&command, Command::Document(_));
         match self.engine.run(command) {
-            Ok(_effect) => self.status = "done".to_string(),
+            Ok(_effect) => {
+                self.status = "done".to_string();
+                if is_document {
+                    // A document mutation invalidates a highlighted operation.
+                    self.operation_highlight = None;
+                }
+            }
             Err(e) => self.status = e.to_string(),
         }
+    }
+
+    /// Change an operation's kind, following the kind with its name when that
+    /// name is still the old kind's default. A custom name survives untouched.
+    pub fn set_operation_kind(&mut self, id: u64, kind: stencilcraft_doc::OperationKind) {
+        let (current_kind, current_name) = match self
+            .engine
+            .doc
+            .operations
+            .iter()
+            .find(|op| op.id == id)
+        {
+            Some(op) if op.kind != kind => (op.kind, op.name.clone()),
+            _ => return,
+        };
+        if operations::is_default_operation_name(&current_name, current_kind) {
+            let name = operations::default_operation_name(kind);
+            self.run_command(Command::Document(DocumentCommand::OperationRename {
+                id,
+                name,
+            }));
+        }
+        self.run_command(Command::Document(DocumentCommand::OperationSetKind {
+            id,
+            kind,
+        }));
     }
 
     pub fn save_to(&mut self, path: String) {
@@ -2937,6 +2959,9 @@ impl StencilApp {
 
     /// Select `ids`, widened to whole groups (a group is selected as one object).
     pub fn set_selection(&mut self, ids: impl IntoIterator<Item = u64>) {
+        // Any selection change (canvas press, box/lasso, Esc) drops the
+        // non-operable operation highlight.
+        self.operation_highlight = None;
         let ids: Vec<u64> = ids.into_iter().flat_map(|id| self.with_group(id)).collect();
         let mut selected = Vec::new();
         for id in ids {
@@ -5689,9 +5714,7 @@ impl StencilApp {
         self.appearance_dialog(ui);
         self.assign_operation_dialog(ui);
         self.tag_overflow_popup(ui);
-        self.operation_menu_popup(ui);
         self.operation_settings_popup(ui);
-        self.operation_rename_popup(ui);
         self.operation_color_popup(ui);
         self.profile_color_popup(ui);
         self.profile_link_confirm_dialog(ui);
@@ -6496,11 +6519,23 @@ impl StencilApp {
     pub fn operations_panel(&mut self, ui: &mut egui::Ui) {
         use stencilcraft_ui_egui::layers;
 
+        /// A right-click row action, deferred until the panel closures return.
+        #[derive(Clone, Copy)]
+        enum OpAct {
+            Settings,
+            Kind(stencilcraft_doc::OperationKind),
+            Lock(bool),
+            Up,
+            Down,
+            Delete,
+        }
+        let list_id = ui.make_persistent_id("operations-list");
         let mut events: Vec<CollectionEvent<OpKey, RowEvent>> = Vec::new();
         let swatch_click: std::cell::RefCell<Option<(u64, egui::Response)>> =
             std::cell::RefCell::new(None);
         let hammer_click: std::cell::RefCell<Option<usize>> = std::cell::RefCell::new(None);
-        let op_menu_click: std::cell::RefCell<Option<(u64, egui::Response)>> =
+        let rename_click: std::cell::RefCell<Option<usize>> = std::cell::RefCell::new(None);
+        let row_action: std::cell::RefCell<Option<(u64, usize, OpAct, egui::Response)>> =
             std::cell::RefCell::new(None);
         let member_remove: std::cell::RefCell<Option<(u64, u64)>> = std::cell::RefCell::new(None);
         let mut bulk: Option<BulkKind> = None;
@@ -6623,9 +6658,11 @@ impl StencilApp {
                     .id_salt("operations-list-header")
                     .show(ui, |ui, _| {
                         let out = List::new("Operations")
-                            .id_salt("operations-list")
+                            .id(list_id)
                             .natural_height(true)
                             .header(false)
+                            .rename(true)
+                            .can_rename(|key| matches!(key, OpKey::Op(_)))
                             .selection(Bind::bound(&mut selection))
                             .columns(vec![
                                 ColumnSpec::toggle(
@@ -6712,20 +6749,18 @@ impl StencilApp {
                                             },
                                         );
                                     }
-                                    // Row actions: rename, settings, kind, lock, move, delete.
-                                    if let OpKey::Op(index) = *key
-                                        && let Some(op) = doc.operations.get(index)
-                                    {
-                                        let hit = &op_menu_click;
-                                        let id = op.id;
+                                    // Rename lives on a pencil; settings/kind/lock/
+                                    // move/delete live in the row's context menu.
+                                    if let OpKey::Op(index) = *key {
+                                        let hit = &rename_click;
                                         let label = v.label.clone();
                                         row = row.trailing_field(
-                                            IconButton::new(IconId::new("ellipsis"))
-                                                .label(format!("Actions for {label}"))
+                                            IconButton::new(IconId::new("pencil"))
+                                                .label(format!("Rename {label} (F2)"))
                                                 .size(ControlSize::Sm),
                                             move |out| {
                                                 if out.response.clicked() {
-                                                    *hit.borrow_mut() = Some((id, out.response));
+                                                    *hit.borrow_mut() = Some(index);
                                                 }
                                             },
                                         );
@@ -6772,6 +6807,55 @@ impl StencilApp {
                                 row
                             });
                         events.extend(out.events);
+                        // Right-click row menu keeps the old action set.
+                        let menu_key = out.menu.as_ref().map(|request| request.key);
+                        if let Some(OpKey::Op(index)) = menu_key
+                            && let Some(op) = doc.operations.get(index)
+                        {
+                            let id = op.id;
+                            let name = op.name.clone();
+                            let locked = op.locked;
+                            let count = doc.operations.len();
+                            let mut entries: Vec<(String, OpAct)> = Vec::new();
+                            entries.push((format!("Settings {name}"), OpAct::Settings));
+                            for preset in operations::OperationPreset::ALL {
+                                entries.push((
+                                    format!("Set kind {} for {name}", preset.label()),
+                                    OpAct::Kind(preset.kind()),
+                                ));
+                            }
+                            let lock = if locked { "Unlock" } else { "Lock" };
+                            entries.push((format!("{lock} {name}"), OpAct::Lock(!locked)));
+                            if index > 0 {
+                                entries.push((format!("Move up {name}"), OpAct::Up));
+                            }
+                            if index + 1 < count {
+                                entries.push((format!("Move down {name}"), OpAct::Down));
+                            }
+                            entries.push((format!("Delete operation {name}"), OpAct::Delete));
+                            let mut chosen = None;
+                            Menu::context(format!("Operation actions for {name}"), &out.response)
+                                .show(ui, |ui, _| {
+                                    for (label, act) in &entries {
+                                        if MenuItem::new(label.clone()).show(ui).ran {
+                                            chosen = Some(*act);
+                                        }
+                                    }
+                                });
+                            if let Some(act) = chosen {
+                                *row_action.borrow_mut() =
+                                    Some((id, index, act, out.response.clone()));
+                            }
+                        }
+                        let f2 = ui.memory(|memory| memory.focused().is_none())
+                            && ui.input(|input| input.key_pressed(egui::Key::F2));
+                        if let Some(index) = rename_click.borrow_mut().take() {
+                            request_rename(ui.ctx(), out.response.id, &OpKey::Op(index));
+                        } else if f2
+                            && let Some(OpKey::Op(index)) = selection.items.first().copied()
+                        {
+                            request_rename(ui.ctx(), out.response.id, &OpKey::Op(index));
+                        }
                     });
             });
 
@@ -6780,9 +6864,31 @@ impl StencilApp {
         if add_to_current {
             self.add_selected_to_current_operation();
         }
-        if let Some((id, anchor)) = op_menu_click.into_inner() {
-            self.op_menu = Some((id, anchor));
-            self.op_menu_open = true;
+        if let Some((id, index, act, anchor)) = row_action.into_inner() {
+            match act {
+                OpAct::Settings => {
+                    self.op_settings = Some((id, anchor));
+                    self.op_settings_open = true;
+                }
+                OpAct::Kind(kind) => self.set_operation_kind(id, kind),
+                OpAct::Lock(locked) => self.run_command(Command::Document(
+                    DocumentCommand::OperationSetLocked { id, locked },
+                )),
+                OpAct::Up => self.run_command(Command::Document(
+                    DocumentCommand::OperationMove {
+                        from: index,
+                        to: index - 1,
+                    },
+                )),
+                OpAct::Down => self.run_command(Command::Document(
+                    DocumentCommand::OperationMove {
+                        from: index,
+                        to: index + 1,
+                    },
+                )),
+                OpAct::Delete => self
+                    .run_command(Command::Document(DocumentCommand::OperationDelete { id })),
+            }
         }
         if let Some((op, shape)) = member_remove.into_inner() {
             self.run_command(Command::Document(DocumentCommand::OperationRemoveMembers {
@@ -6803,8 +6909,39 @@ impl StencilApp {
                         }
                     }
                 }
+                CollectionEvent::Activate(OpKey::Op(index)) => {
+                    // Double-click highlights the operation's members without
+                    // selecting them; a second double-click clears it. Never panics
+                    // when a locked/empty operation has no members.
+                    if let Some(op_id) = self.engine.doc.operations.get(index).map(|op| op.id) {
+                        self.operation_highlight = if self.operation_highlight == Some(op_id) {
+                            None
+                        } else {
+                            Some(op_id)
+                        };
+                    }
+                }
                 CollectionEvent::Activate(OpKey::Member { shape, .. }) => {
                     self.set_selection(vec![shape]);
+                }
+                CollectionEvent::Rename(
+                    EditEvent::Commit { after, .. } | EditEvent::Set { after, .. },
+                ) => {
+                    let OpKey::Op(index) = after.key else {
+                        continue;
+                    };
+                    let name = after.name.trim();
+                    if name.is_empty() {
+                        continue;
+                    }
+                    if let Some(op) = self.engine.doc.operations.get(index)
+                        && op.name != name
+                    {
+                        self.run_command(Command::Document(DocumentCommand::OperationRename {
+                            id: op.id,
+                            name: name.to_string(),
+                        }));
+                    }
                 }
                 CollectionEvent::Toggle(
                     EditEvent::Commit { after, .. } | EditEvent::Set { after, .. },
@@ -7157,113 +7294,6 @@ impl StencilApp {
         }
     }
 
-    fn operation_menu_popup(&mut self, ui: &mut egui::Ui) {
-        let Some((id, anchor)) = self.op_menu.clone() else {
-            return;
-        };
-        let Some((index, op)) = self
-            .engine
-            .doc
-            .operations
-            .iter()
-            .enumerate()
-            .find(|(_, op)| op.id == id)
-            .map(|(i, op)| (i, op.clone()))
-        else {
-            self.op_menu = None;
-            return;
-        };
-        let mut open = self.op_menu_open;
-        self.op_menu_open = false;
-        #[derive(Clone, Copy, PartialEq)]
-        enum Act {
-            Rename,
-            Settings,
-            Kind(stencilcraft_doc::OperationKind),
-            Lock(bool),
-            Up,
-            Down,
-            Delete,
-        }
-        let mut entries: Vec<(String, Act)> = Vec::new();
-        entries.push((format!("Rename {}", op.name), Act::Rename));
-        entries.push((format!("Settings {}", op.name), Act::Settings));
-        for preset in operations::OperationPreset::ALL {
-            entries.push((
-                format!("Set kind {} for {}", preset.label(), op.name),
-                Act::Kind(preset.kind()),
-            ));
-        }
-        entries.push((
-            format!("{} {}", if op.locked { "Unlock" } else { "Lock" }, op.name),
-            Act::Lock(!op.locked),
-        ));
-        if index > 0 {
-            entries.push((format!("Move up {}", op.name), Act::Up));
-        }
-        if index + 1 < self.engine.doc.operations.len() {
-            entries.push((format!("Move down {}", op.name), Act::Down));
-        }
-        entries.push((format!("Delete operation {}", op.name), Act::Delete));
-
-        let mut chosen = None;
-        let _ = Menu::new("Operation actions")
-            .opened_by(&anchor, Trigger::Press)
-            .open(Bind::bound(&mut open))
-            .show(ui, |ui, _| {
-                for (label, action) in &entries {
-                    if MenuItem::new(label.clone()).show(ui).ran {
-                        chosen = Some(*action);
-                    }
-                }
-            });
-        if let Some(action) = chosen {
-            match action {
-                Act::Rename => {
-                    self.op_rename_text = op.name.clone();
-                    self.op_rename = Some((id, anchor));
-                    self.op_rename_open = true;
-                }
-                Act::Settings => {
-                    self.op_settings = Some((id, anchor));
-                    self.op_settings_open = true;
-                }
-                Act::Kind(kind) => {
-                    self.run_command(Command::Document(DocumentCommand::OperationSetKind {
-                        id,
-                        kind,
-                    }));
-                }
-                Act::Lock(locked) => {
-                    self.run_command(Command::Document(DocumentCommand::OperationSetLocked {
-                        id,
-                        locked,
-                    }));
-                }
-                Act::Up => {
-                    self.run_command(Command::Document(DocumentCommand::OperationMove {
-                        from: index,
-                        to: index - 1,
-                    }));
-                }
-                Act::Down => {
-                    self.run_command(Command::Document(DocumentCommand::OperationMove {
-                        from: index,
-                        to: index + 1,
-                    }));
-                }
-                Act::Delete => {
-                    self.run_command(Command::Document(DocumentCommand::OperationDelete { id }));
-                }
-            }
-            self.op_menu = None;
-        } else if open {
-            self.op_menu = Some((id, anchor));
-        } else {
-            self.op_menu = None;
-        }
-    }
-
     fn operation_settings_popup(&mut self, ui: &mut egui::Ui) {
         let Some((id, anchor)) = self.op_settings.clone() else {
             return;
@@ -7346,10 +7376,9 @@ impl StencilApp {
             });
 
         if kind != op.kind {
-            self.run_command(Command::Document(DocumentCommand::OperationSetKind {
-                id,
-                kind,
-            }));
+            // Follows the kind with its name while the name is still the old
+            // kind's default; a custom name is kept.
+            self.set_operation_kind(id, kind);
         }
         if settings != op.settings {
             self.run_command(Command::Document(DocumentCommand::OperationSetSettings {
@@ -7361,64 +7390,6 @@ impl StencilApp {
             self.op_settings = Some((id, anchor));
         } else {
             self.op_settings = None;
-        }
-    }
-
-    fn operation_rename_popup(&mut self, ui: &mut egui::Ui) {
-        let Some((id, anchor)) = self.op_rename.clone() else {
-            return;
-        };
-        let mut open = self.op_rename_open;
-        self.op_rename_open = false;
-
-        let mut text = std::mem::take(&mut self.op_rename_text);
-        let mut commit = false;
-        let mut cancel = false;
-        let _ = Menu::new("Rename operation")
-            .opened_by(&anchor, Trigger::Press)
-            .open(Bind::bound(&mut open))
-            .show(ui, |ui, _| {
-                let _ = Text::new("Operation name").show(ui);
-                let _ = craft_ui::text::TextField::new("Operation name", Bind::bound(&mut text))
-                    .show(ui);
-                if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    commit = true;
-                }
-                ui.horizontal(|ui| {
-                    if Button::new("Rename")
-                        .size(ControlSize::Sm)
-                        .show(ui)
-                        .clicked()
-                    {
-                        commit = true;
-                    }
-                    if Button::new("Cancel")
-                        .size(ControlSize::Sm)
-                        .show(ui)
-                        .clicked()
-                    {
-                        cancel = true;
-                    }
-                });
-            });
-
-        if commit {
-            let name = text.trim();
-            if name.is_empty() {
-                self.op_rename_text = text;
-                self.op_rename = Some((id, anchor));
-                return;
-            }
-            self.run_command(Command::Document(DocumentCommand::OperationRename {
-                id,
-                name: name.to_string(),
-            }));
-            self.op_rename = None;
-        } else if cancel || !open {
-            self.op_rename = None;
-        } else {
-            self.op_rename_text = text;
-            self.op_rename = Some((id, anchor));
         }
     }
 
@@ -8801,8 +8772,19 @@ impl StencilApp {
             };
             let view = self.view;
             let painter = ui.painter_at(clip);
+            let (highlighted_shapes, highlight_dimmed) = match self.operation_highlight {
+                Some(op_id) => doc
+                    .operations
+                    .iter()
+                    .find(|op| op.id == op_id)
+                    .map(|op| (op.members.clone(), op.locked))
+                    .unwrap_or_default(),
+                None => (Vec::new(), false),
+            };
             let selection = stencilcraft_ui_egui::SelectionState {
                 selected_shapes: self.selected_shapes.clone(),
+                highlighted_shapes,
+                highlight_dimmed,
                 overlay: self
                     .canvas_selection_start
                     .zip(ui.ctx().pointer_interact_pos())

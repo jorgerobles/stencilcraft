@@ -147,6 +147,8 @@ impl StencilApp {
         }
         self.tabs.active = id;
         self.install(slot);
+        // A highlight points at an operation id in the previous document.
+        self.operation_highlight = None;
     }
 
     /// A new tab with a blank document, shown. `false` when the tab limit is reached.

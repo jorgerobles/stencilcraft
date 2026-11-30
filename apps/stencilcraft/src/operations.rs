@@ -53,6 +53,25 @@ impl OperationPreset {
     }
 }
 
+/// The default display name for a kind: the preset label where the kind matches
+/// a preset, the kind's kebab-case wire name otherwise.
+pub fn default_operation_name(kind: OperationKind) -> String {
+    OperationPreset::ALL
+        .iter()
+        .copied()
+        .find(|preset| preset.kind() == kind)
+        .map(|preset| preset.label().to_string())
+        .unwrap_or_else(|| kind.kind_name().to_string())
+}
+
+/// Whether `name` is still the kind's default name: the preset label or the
+/// wire name, compared case-insensitively after trimming. A custom name is not.
+pub fn is_default_operation_name(name: &str, kind: OperationKind) -> bool {
+    let name = name.trim();
+    name.eq_ignore_ascii_case(&default_operation_name(kind))
+        || name.eq_ignore_ascii_case(kind.kind_name())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -300,6 +300,8 @@ pub struct Palette {
     pub text: egui::Color32,
     pub accent: egui::Color32,
     pub selection: egui::Color32,
+    /// Non-operable operation highlight (double-click a row): amber outline and fill.
+    pub highlight: egui::Color32,
     /// Thin outline around the design page.
     pub page_border: egui::Color32,
 }
@@ -320,6 +322,7 @@ impl Palette {
                 text: egui::Color32::from_rgb(0x3a, 0x3a, 0x3a),
                 accent: Tokens::ACCENT,
                 selection: Tokens::SELECTION,
+                highlight: egui::Color32::from_rgb(0xf5, 0xa5, 0x24),
                 page_border: Tokens::PAGE_BORDER,
             },
             ColorTheme::Light => Self {
@@ -335,6 +338,7 @@ impl Palette {
                 text: egui::Color32::from_rgb(0x1b, 0x1f, 0x27),
                 accent: Tokens::ACCENT_LIGHT,
                 selection: Tokens::SELECTION,
+                highlight: egui::Color32::from_rgb(0xb2, 0x6a, 0x00),
                 page_border: Tokens::PAGE_BORDER,
             },
         }
@@ -1002,6 +1006,54 @@ pub fn paint_document(
         }
     }
 
+    // Operation highlight: a non-operable overlay over the members of the
+    // double-clicked operation. Read shapes directly so locked operations and
+    // hidden members are noted rather than skipped; never touch selection bounds.
+    if !selection.highlighted_shapes.is_empty() {
+        for id in &selection.highlighted_shapes {
+            let Some(shape) = doc.get_shape(*id) else {
+                continue;
+            };
+            let mut colour = palette.highlight;
+            if selection.highlight_dimmed {
+                colour = colour.linear_multiply(0.6);
+            }
+            if shape.hidden {
+                colour = colour.linear_multiply(0.5);
+            }
+            let polylines = stencilcraft_geom::path_to_polylines(
+                &shape.path,
+                stencilcraft_geom::DEFAULT_FLATTEN_STEPS,
+            );
+            let filled: Vec<Vec<egui::Pos2>> = polylines
+                .iter()
+                .enumerate()
+                .filter(|(i, pl)| pl.closed && !shape.production.hidden_contours.contains(i))
+                .map(|(_, pl)| pl.points.iter().map(|p| view.world_to_screen(*p)).collect())
+                .collect();
+            if !filled.is_empty() {
+                painter.add(egui::Shape::mesh(even_odd_fill(
+                    &filled,
+                    clip,
+                    colour.linear_multiply(0.22),
+                )));
+            }
+            for pl in &polylines {
+                if pl.points.is_empty() {
+                    continue;
+                }
+                let mut screen: Vec<egui::Pos2> =
+                    pl.points.iter().map(|p| view.world_to_screen(*p)).collect();
+                if pl.closed
+                    && let Some(first) = pl.points.first()
+                {
+                    screen.push(view.world_to_screen(*first));
+                }
+                painter.extend(egui::Shape::dashed_line(&screen, (1.5, colour), 6.0, 4.0));
+            }
+        }
+    }
+
     if let Some(overlay) = selection.overlay.as_ref() {
         match overlay {
             SelectionOverlay::Box(rect) => {
@@ -1572,6 +1624,11 @@ pub struct CanvasLayers<'a> {
 pub struct SelectionState {
     pub selected_shapes: Vec<u64>,
     pub overlay: Option<SelectionOverlay>,
+    /// Shapes of the operation highlighted by a row double-click. Painted as a
+    /// separate, non-operable overlay: never selected, never bounded.
+    pub highlighted_shapes: Vec<u64>,
+    /// The highlighted operation is locked: dim its overlay.
+    pub highlight_dimmed: bool,
 }
 
 /// A visible selection gesture painted over the canvas.
