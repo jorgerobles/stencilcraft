@@ -4,9 +4,9 @@ current_phase: 03
 current_phase_name: Per-Operation Laser Output
 status: executing
 stopped_at: Phase 02.1 complete, ready to execute Phase 03
-last_updated: "2026-11-25T14:01:06.215Z"
-last_activity: 2026-11-25
-last_activity_desc: Phase 02.1 complete, transitioned to Phase 03
+last_updated: "2026-11-29T18:30:00.000Z"
+last_activity: 2026-11-29
+last_activity_desc: Completed quick task 261129-ui-parity (Gherkin harness deferred)
 state_head: 3e42d842202a49d30741b0d9223003ae2265c5fc
 progress:
   total_phases: 5
@@ -89,6 +89,12 @@ Recent decisions affecting current work:
 - Cross-repo `[patch]` must be replaced by an upstreamable craft-libs revision before PR.
 - `ShapeProduction.operation` users (layout grouping, `ShapesSetStyle`) need a migration path that does not silently drop per-shape overrides.
 - Root `ROADMAP.md` and `docs/gaps.md` must move with any shipped StencilCraft behaviour.
+
+### Quick Tasks Completed
+
+| # | Description | Date | Commit | Status | Directory |
+|---|-------------|------|--------|--------|-----------|
+| 1 | Restore former Geometry/Operations/Profiles dock after upstream rebase | 2026-11-29 | `1012bc2` | complete (Gherkin harness deferred) | [261129-ui-parity](./quick/261129-ui-parity/) |
 
 ## Deferred Items
 
