@@ -77,8 +77,8 @@ Feature: Operation profiles
   Scenario: a profile's colour well edits the profile colour
     Given the profiles panel is open
     When I click the colour well "Profile colour Cut"
-    And I set the picker colour to "#ff0000"
-    And I click the colour well "Profile colour Cut"
+    And I click the palette colour 5
+    And I close the colour picker
     Then the profile "Cut" has colour "#ff0000"
 
   @OP-03
@@ -90,8 +90,8 @@ Feature: Operation profiles
     And I click "Profile Score"
     And I click "Link anyway"
     And I click the colour well "Profile colour Score"
-    And I set the picker colour to "#00ff00"
-    And I click the colour well "Profile colour Score"
+    And I click the palette colour 9
+    And I close the colour picker
     Then the profile "Score" has colour "#00ff00"
     And operation 2 has colour "#00ff00"
 

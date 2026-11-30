@@ -34,13 +34,6 @@ Feature: Operations panel
     Then operation 2 is named "Engrave line"
 
   @UI-05
-  Scenario: the operations list has a visible lock toggle
-    Given a nested fixture with groups "outer" and "inner"
-    And an operation "Cut 2" over shapes 1, 2, 3
-    When I toggle the lock on operation 2
-    Then operation 2 is locked
-
-  @UI-05
   Scenario: deleting an operation
     Given a nested fixture with groups "outer" and "inner"
     And an operation "Cut 2" over shapes 1, 2, 3
@@ -63,11 +56,28 @@ Feature: Operations panel
     Then operation 1 has members 2, 3
 
   @UI-04
-  Scenario: double-clicking a member row selects that member
+  Scenario: double-clicking a member row highlights that member without selecting it
     Given a nested fixture with groups "outer" and "inner"
     When I expand operation 1
     And I double-click member 2 of operation 1
-    Then the selected shapes are 2
+    Then the highlighted shapes are 2
+    And no shapes are selected
+
+  @UI-04
+  Scenario: double-clicking an operation row keeps the canvas selection and only highlights
+    Given a nested fixture with groups "outer" and "inner"
+    And an operation "Cut 2" over shapes 1
+    And shape 2 is selected
+    When I double-click the operation row "Cut 2"
+    Then the highlighted shapes are 1
+    And the selected shapes are 2
+
+  @UI-04
+  Scenario: double-clicking an operation row highlights its members without selecting them
+    Given a nested fixture with groups "outer" and "inner"
+    When I double-click the operation row "cut"
+    Then the highlighted shapes are 1, 2, 3
+    And no shapes are selected
 
   @UI-05
   Scenario: the settings popover has no view filter
@@ -84,7 +94,6 @@ Feature: Operations panel
     When I open the colour of operation 2
     Then "Palette colour 1" is on screen
     And "Palette colour 40" is on screen
-    And "Hex" is on screen
     When I click the palette colour 1
     And I close the colour picker
     Then operation 2 has colour "#000000"
@@ -94,7 +103,7 @@ Feature: Operations panel
     Given a nested fixture with groups "outer" and "inner"
     And an operation "Cut 2" over shapes 1, 2, 3
     When I open the colour of operation 2
-    And I set the colour to "#ff0000"
+    And I click the palette colour 5
     And I close the colour picker
     Then operation 2 has colour "#ff0000"
 
@@ -114,13 +123,13 @@ Feature: Operations panel
     And the last operation has members 1, 2
 
   @UI-04
-  Scenario: the plus menu offers each, all and appearance
+  Scenario: the plus menu offers each, all and add-to-current
     Given a nested fixture with groups "outer" and "inner"
     And shapes 1, 2 are selected
     When I open the "More new operation actions" menu
     Then "New operation: each selected" is on screen
     And "New operation: all selected" is on screen
-    And "New operation by appearance" is on screen
+    And "All selected to current operation" is on screen
     When I choose "New operation: each selected"
     Then the document has 3 operations
 

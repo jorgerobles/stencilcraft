@@ -12,7 +12,7 @@ This file is the contract for the next UI waves. Specs live beside it under
 - **Operation / pass**: one entry in `Document.operations`; the list order is
   the pass order. `members` holds shape ids only.
 - **Member row**: the shape row shown under an expanded operation.
-- **Geometry row**: a row of the Geometry panel (group, shape or Unassigned).
+- **Geometry row**: a row of the Geometry panel (group, shape or Layer 0, the ungrouped shapes).
 - **Pill**: the coloured operation tag drawn on a geometry row.
 - **Layers**: the Geometry panel rows. The legacy document-level `doc.layers`
   section is out of scope.

@@ -7,7 +7,7 @@ Feature: Geometry panel
     Then the geometry panel shows "outer"
     And the geometry panel shows "inner"
     And the geometry panel shows "#1"
-    And the geometry panel shows "Unassigned"
+    And the geometry panel shows "Layer 0"
     And the document has 2 groups
 
   Scenario: clicking a shape row selects that shape
@@ -21,6 +21,19 @@ Feature: Geometry panel
     And all groups are expanded
     When I click the geometry row "inner, 2 shapes"
     Then the selected shapes are 1, 2
+
+  Scenario: selecting a shape elsewhere selects its geometry row
+    Given a nested fixture with groups "outer" and "inner"
+    When shape 2 is selected
+    Then the geometry panel shows "#2"
+    And the geometry selection is shape 2
+
+  Scenario: the canvas selection survives the geometry panel redrawing
+    Given a nested fixture with groups "outer" and "inner"
+    When shape 3 is selected
+    And shape 1 is selected
+    Then the selected shapes are 1
+    And the geometry selection is shape 1
 
   Scenario: ungrouping dissolves the selected group
     Given a nested fixture with groups "outer" and "inner"

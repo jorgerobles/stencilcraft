@@ -131,6 +131,7 @@ Adding a step is a small `match` arm in `specs.rs`; keep it declarative.
 
 ## Scope note
 
-The legacy document-level "Layers" section (Add Layer, Send to Layer…) is still
-present beside Operations. Its fate is decided after the first spec run, with
-`GAPS.md` as evidence.
+The legacy document-level "Layers" and "Objects" sections of the inspector are gone:
+Geometry lists the shapes and groups, and Operations owns what is made. The inspector
+keeps only the selection's own properties (transform, pathfinder, align, group, cut
+settings).
