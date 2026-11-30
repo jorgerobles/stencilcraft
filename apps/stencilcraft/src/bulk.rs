@@ -52,10 +52,6 @@ impl BulkKind {
 }
 
 impl StencilApp {
-    /// The Geometry panel: `Document.groups` walked recursively, plus the
-    /// derived Unassigned leaf list. Double-click enters a group, click
-    /// (shift/marquee deep-)selects, group/ungroup dispatch GroupCreate /
-    /// GroupUngroup after the UI pass (D-08).
     /// The geometry's own stroke and fill colours (lower-case hex), independent of any
     /// operation. A shape without one has `None`, and all such shapes look alike.
     fn shape_colours(&self, id: u64) -> (Option<String>, Option<String>) {

@@ -56,6 +56,10 @@ impl StencilApp {
         self.geo_synced = ids;
     }
 
+    /// The Geometry panel: `Document.groups` walked recursively, plus the
+    /// derived Unassigned leaf list. Double-click enters a group, click
+    /// (shift/marquee deep-)selects, group/ungroup dispatch GroupCreate /
+    /// GroupUngroup after the UI pass (D-08).
     pub fn geometry_panel(&mut self, ui: &mut egui::Ui) {
         use stencilcraft_ui_egui::layers::{self, GeoRow};
 
