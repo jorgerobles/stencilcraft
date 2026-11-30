@@ -117,3 +117,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 Last session: 2026-11-30T15:02:37.726Z
 Stopped at: Phase 5 context gathered
 Resume file: .planning/phases/05-shape-compaction-nesting/05-CONTEXT.md
+
+
+## Phase 2.2 executed (2026-11-30)
+
+11/11 plans done on `feature/operations-ui-port` (commits d1d154f..b4174d4, unpushed). main.rs 14,929 -> 11,627 lines; 9 new UI modules; operations_panel and geometry_panel split into named steps; ADR 0002 written. Gate equals the saved baseline: 224 tests, 223 pass / 1 fails, Gherkin 51/4, the same pre-existing clippy error in crates/ui-egui. Pre-existing and NOT ours: 4 Gherkin scenarios (inspector.feature:7, :14, menus_and_panels.feature:7, :12) and the chunks_exact clippy error. wasm32 build not checked (target not installed). Next: Phases 3, 5, 6 branch from the UI port branch.

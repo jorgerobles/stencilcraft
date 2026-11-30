@@ -38,12 +38,12 @@
 
 ### UI Module Decomposition (Phase 2.2)
 
-- [ ] **REFAC-01**: The Geometry, Operations and Profiles panels, their popovers and dialogs, and the row sources, keys and drag payloads introduced by this milestone each live in their own module, with an explicit `pub(crate)` surface.
-- [ ] **REFAC-02**: Behaviour is unchanged: the same tests and Gherkin scenarios pass, none is deleted or weakened, and the moves are one per commit.
-- [ ] **REFAC-03**: Our tests move with the code they cover; `specs.rs` and the kittest harness no longer depend on a glob import of the crate root.
-- [ ] **REFAC-04**: `docs/adr/0002-ui-module-structure.md` documents the state of the code that is not ours, a target module map, an extraction order, the risks and the trigger for a library-crate split, with no code change.
-- [ ] **REFAC-05**: Our long functions (`operations_panel`, `geometry_panel`) are split into named steps in commits separate from the moves.
-- [ ] **REFAC-06**: `AGENTS.md` (Layout) and `docs/development.md` describe the new modules.
+- [x] **REFAC-01**: The Geometry, Operations and Profiles panels, their popovers and dialogs, and the row sources, keys and drag payloads introduced by this milestone each live in their own module, with an explicit `pub(crate)` surface.
+- [x] **REFAC-02**: Behaviour is unchanged: the same tests and Gherkin scenarios pass, none is deleted or weakened, and the moves are one per commit.
+- [x] **REFAC-03**: Our tests move with the code they cover; `specs.rs` and the kittest harness no longer depend on a glob import of the crate root.
+- [x] **REFAC-04**: `docs/adr/0002-ui-module-structure.md` documents the state of the code that is not ours, a target module map, an extraction order, the risks and the trigger for a library-crate split, with no code change.
+- [x] **REFAC-05**: Our long functions (`operations_panel`, `geometry_panel`) are split into named steps in commits separate from the moves.
+- [x] **REFAC-06**: `AGENTS.md` (Layout) and `docs/development.md` describe the new modules.
 
 ### Laser Output
 
@@ -152,12 +152,12 @@ Which phases cover which requirements. Updated during roadmap creation.
 | GEO-06 | Phase 2.1 | Complete |
 | GEO-07 | Phase 2.1 | Complete |
 | GEO-08 | Phase 2.1 | Complete |
-| REFAC-01 | Phase 2.2 | Pending |
-| REFAC-02 | Phase 2.2 | Pending |
-| REFAC-03 | Phase 2.2 | Pending |
-| REFAC-04 | Phase 2.2 | Pending |
-| REFAC-05 | Phase 2.2 | Pending |
-| REFAC-06 | Phase 2.2 | Pending |
+| REFAC-01 | Phase 2.2 | Complete |
+| REFAC-02 | Phase 2.2 | Complete |
+| REFAC-03 | Phase 2.2 | Complete |
+| REFAC-04 | Phase 2.2 | Complete |
+| REFAC-05 | Phase 2.2 | Complete |
+| REFAC-06 | Phase 2.2 | Complete |
 | OUT-01 | Phase 3 | Pending |
 | OUT-02 | Phase 3 | Pending |
 | OUT-03 | Phase 3 | Pending |

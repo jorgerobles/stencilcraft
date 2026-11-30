@@ -24,7 +24,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 1: Operation-First Document Model** - Geometry stored once, ordered operation layers, N:M membership, v1 migration
 - [x] **Phase 2: Layer/Operations UI and Assignment** - Real Layers menu, operation-required layers, assignment and ordering UX
 - [x] **Phase 2.1: Geometry/Operations Separation (INSERTED)** - Import keeps source nesting as groups; operations become first-class entities (v2 revised in place, no v3) (completed 2026-11-25)
-- [ ] **Phase 2.2: UI Module Decomposition (INSERTED)** - Move our Geometry/Operations/Profiles UI out of the 15,000-line `main.rs` into feature modules with no behaviour change, and write an ADR for the code that is not ours
+- [x] **Phase 2.2: UI Module Decomposition (INSERTED)** - Move our Geometry/Operations/Profiles UI out of the 15,000-line `main.rs` into feature modules with no behaviour change, and write an ADR for the code that is not ours
 - [ ] **Phase 3: Per-Operation Laser Output** - Power/feed/passes per operation, ordered multi-pass shapes, desktop/CLI/MCP byte parity
 - [ ] **Phase 4: Job Planning and Laser Features** - 2-opt and start-point ordering with measured travel, tabs/overcut/focus
 - [ ] **Phase 5: Shape Compaction (Nesting)** - Opt-in polygon nesting (no-fit-polygon placement, spacing, rotations, part-in-part, seeded GA) beside the unchanged skyline default; applied through undoable commands
@@ -294,7 +294,7 @@ Phases execute in numeric order: 1 → 2 → 2.1 → 2.2 → 3 → 4, with Phase
 | 1. Operation-First Document Model | 4/4 | Complete | 2026-11-24 |
 | 2. Layer/Operations UI and Assignment | 5/5 | Complete | 2026-11-24 |
 | 2.1. Geometry/Operations Separation (INSERTED) | 3/3 | Complete    | 2026-11-25 |
-| 2.2. UI Module Decomposition (INSERTED) | 0/11 | Planned | - |
+| 2.2. UI Module Decomposition (INSERTED) | 11/11 | Complete | 2026-11-30 |
 | 3. Per-Operation Laser Output | 0/10 | Replanned (OUT-06, OUT-07 added) | - |
 | 4. Job Planning and Laser Features | 0/TBD | Not started | - |
 | 5. Shape Compaction (Nesting) | 0/TBD | Context captured | - |
