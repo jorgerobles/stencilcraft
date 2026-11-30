@@ -24,7 +24,7 @@ use craft_ui::contract::{
 };
 use craft_ui::dialog::Dialog;
 use craft_ui::display::{Divider, Shade, Text};
-use craft_ui::list::{List, ListRow, RowEvent, RowInk, ToggleCell};
+use craft_ui::list::{List, ListRow, RowEvent, RowInk, ToggleCell, ToggleFace, ToggleState};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::patterns::panels::Inspector;
 use craft_ui::pickers::{ReferencePoint, Select};
@@ -1076,9 +1076,8 @@ fn apply_edit<T: Clone>(
 
 /// The eye column of the Layers panel's lists.
 const EYE_COLUMN: craft_behavior::ColumnKey = craft_behavior::ColumnKey::new("eye");
-/// The view-only filter column of the Operations panel.
-const FILTER_COLUMN: craft_behavior::ColumnKey = craft_behavior::ColumnKey::new("filter");
-/// The name column of the Layers panel's lists.
+const LOCK_COLUMN: craft_behavior::ColumnKey = craft_behavior::ColumnKey::new("lock");
+const LINK_COLUMN: craft_behavior::ColumnKey = craft_behavior::ColumnKey::new("link");
 const NAME_COLUMN: craft_behavior::ColumnKey = craft_behavior::ColumnKey::new("name");
 
 /// The 40 palette colours offered by the operation colour popup.
@@ -1377,6 +1376,8 @@ pub enum WorkspacePanel {
     Canvas,
     Tools,
     Inspector,
+    Geometry,
+    Operations,
     Layers,
     Profiles,
     Transform,
@@ -1468,6 +1469,8 @@ impl DockPanels<WorkspacePanel> for WorkspaceContent<'_> {
             WorkspacePanel::Canvas => self.app.canvas_body(ui),
             WorkspacePanel::Tools => self.app.tools_panel(ui),
             WorkspacePanel::Inspector => self.app.inspector_panel(ui),
+            WorkspacePanel::Geometry => self.app.geometry_panel(ui),
+            WorkspacePanel::Operations => self.app.operations_panel(ui),
             WorkspacePanel::Layers => self.app.layers_panel(ui),
             WorkspacePanel::Profiles => self.app.profiles_panel(ui),
             WorkspacePanel::Transform => self.app.transform_panel(ui),
@@ -1505,6 +1508,8 @@ fn panel_label(panel: WorkspacePanel) -> &'static str {
         WorkspacePanel::Canvas => "Canvas",
         WorkspacePanel::Tools => "Tools",
         WorkspacePanel::Inspector => "Properties",
+        WorkspacePanel::Geometry => "Geometry",
+        WorkspacePanel::Operations => "Operations",
         WorkspacePanel::Layers => "Layers",
         WorkspacePanel::Profiles => "Profiles",
         WorkspacePanel::Transform => "Transform",
@@ -1577,7 +1582,6 @@ struct OpRowInfo {
 struct OpSource<'a> {
     rows: &'a [OpRowInfo],
     doc: &'a stencilcraft_doc::Document,
-    hidden_ops: &'a std::collections::BTreeSet<u64>,
 }
 
 impl craft_behavior::DisplayOrder<OpKey> for OpSource<'_> {
@@ -1612,8 +1616,8 @@ impl craft_behavior::ItemSource<OpKey> for OpSource<'_> {
             OpKey::Op(index) => self.doc.operations.get(index).is_some_and(|op| {
                 if *column == EYE_COLUMN {
                     op.visible
-                } else if *column == FILTER_COLUMN {
-                    !self.hidden_ops.contains(&op.id)
+                } else if *column == LOCK_COLUMN {
+                    op.locked
                 } else {
                     false
                 }
@@ -1739,20 +1743,16 @@ fn parent_group(doc: &stencilcraft_doc::Document, id: u64) -> Option<u64> {
     })
 }
 
-/// Append one geometry shape row (skipped when the view-only filter hides it),
-/// with its operation tags as the row detail: `#id #id …` chips (D-09).
+/// Append one geometry shape row, with its operation tags as the row detail:
+/// `#id #id …` chips (D-09).
 fn push_shape_row(
     doc: &stencilcraft_doc::Document,
-    hidden_ops: &std::collections::BTreeSet<u64>,
     row_infos: &mut Vec<GeoRowInfo>,
     visuals: &mut Vec<(GeoKey, RowVisual)>,
     id: u64,
     depth: usize,
 ) {
     use stencilcraft_ui_egui::layers;
-    if layers::shape_filtered_out(doc, id, hidden_ops) {
-        return;
-    }
     let key = GeoKey::Shape(id);
     let tags = layers::operation_tags(doc, id);
     row_infos.push(GeoRowInfo {
@@ -1925,9 +1925,6 @@ pub struct StencilApp {
     pub op_rename_open: bool,
     /// Working operation name while the rename popover is open.
     pub op_rename_text: String,
-    /// View-only filter: operation ids whose shapes are hidden in the geometry
-    /// panel. Never persisted into the document (D-09).
-    pub hidden_ops: std::collections::BTreeSet<u64>,
     /// A bulk action waiting for its confirm gate (D-07).
     pub pending_bulk: Option<PendingBulk>,
     /// Whether the bulk confirm dialog is open.
@@ -2245,7 +2242,9 @@ fn workspace_with(strip: Vec<WorkspacePanel>) -> Arc<Workspace<WorkspacePanel>> 
             DockEdge::End,
             vec![
                 Column::new(vec![
-                    Group::new(vec![WorkspacePanel::Inspector, WorkspacePanel::Layers], 0),
+                    Group::new(vec![WorkspacePanel::Inspector, WorkspacePanel::Geometry], 1),
+                    Group::new(vec![WorkspacePanel::Operations], 0),
+                    Group::new(vec![WorkspacePanel::Profiles], 0),
                     // Silhouette's right-hand panel strip.
                     Group::new(strip, 0),
                 ])
@@ -2334,7 +2333,6 @@ impl StencilApp {
             op_rename: None,
             op_rename_open: false,
             op_rename_text: String::new(),
-            hidden_ops: Default::default(),
             pending_bulk: None,
             bulk_dialog_open: false,
             appearance_open: false,
@@ -5682,6 +5680,11 @@ impl StencilApp {
     pub fn layers_panel(&mut self, ui: &mut egui::Ui) {
         self.geometry_panel(ui);
         self.operations_panel(ui);
+    }
+
+    /// Overlays anchored to widgets inside the dock panels. Rendered once
+    /// after the dock so split Geometry/Operations panels keep their popups.
+    pub fn operation_overlays(&mut self, ui: &mut egui::Ui) {
         self.bulk_confirm_dialog(ui);
         self.appearance_dialog(ui);
         self.assign_operation_dialog(ui);
@@ -6273,7 +6276,6 @@ impl StencilApp {
             let parent = self.entered_group.and_then(|id| parent_group(doc, id));
             (rows, parent)
         };
-        let hidden_ops = self.hidden_ops.clone();
         let doc = &self.engine.doc;
         let mut row_infos: Vec<GeoRowInfo> = Vec::with_capacity(geo_rows.len());
         let mut visuals: Vec<(GeoKey, RowVisual)> = Vec::with_capacity(geo_rows.len());
@@ -6325,10 +6327,10 @@ impl StencilApp {
                     ));
                 }
                 GeoRow::Shape { id, depth } => {
-                    push_shape_row(doc, &hidden_ops, &mut row_infos, &mut visuals, id, depth);
+                    push_shape_row(doc, &mut row_infos, &mut visuals, id, depth);
                 }
                 GeoRow::UnassignedShape { id } => {
-                    push_shape_row(doc, &hidden_ops, &mut row_infos, &mut visuals, id, 1);
+                    push_shape_row(doc, &mut row_infos, &mut visuals, id, 1);
                 }
                 GeoRow::UnassignedGroup => {
                     row_infos.push(GeoRowInfo {
@@ -6390,6 +6392,7 @@ impl StencilApp {
                         let out = List::new("Geometry")
                             .id_salt("geometry-tree")
                             .tree(true)
+                            .natural_height(true)
                             .selection(Bind::bound(&mut selection))
                             .show_items(ui, &source, &mut |key, icx| {
                                 let row_key = *key;
@@ -6534,7 +6537,7 @@ impl StencilApp {
 
     /// The Operations panel: `Document.operations` with icon, derived pass
     /// number, colour swatch, baked profile and member count. The eye is the
-    /// document's visibility; the filter toggle is view-only (D-09).
+    /// document's visibility.
     pub fn operations_panel(&mut self, ui: &mut egui::Ui) {
         use stencilcraft_ui_egui::layers;
 
@@ -6542,11 +6545,9 @@ impl StencilApp {
         let swatch_click: std::cell::RefCell<Option<(u64, egui::Response)>> =
             std::cell::RefCell::new(None);
         let hammer_click: std::cell::RefCell<Option<usize>> = std::cell::RefCell::new(None);
-        let unlink_click: std::cell::RefCell<Option<u64>> = std::cell::RefCell::new(None);
         let op_menu_click: std::cell::RefCell<Option<(u64, egui::Response)>> =
             std::cell::RefCell::new(None);
         let member_remove: std::cell::RefCell<Option<(u64, u64)>> = std::cell::RefCell::new(None);
-        let lock_click: std::cell::RefCell<Option<(u64, bool)>> = std::cell::RefCell::new(None);
         let mut bulk: Option<BulkKind> = None;
         let mut add_to_current = false;
 
@@ -6615,13 +6616,13 @@ impl StencilApp {
         let source = OpSource {
             rows: &op_rows,
             doc,
-            hidden_ops: &self.hidden_ops,
         };
 
         Panel::new("Operations")
             .footer(|ui, _| {
-                ui.horizontal_wrapped(|ui| {
-                    if Button::new("New operation from all selected")
+                ui.horizontal(|ui| {
+                    if IconButton::new(IconId::new("plus"))
+                        .label("New operation from all selected")
                         .size(ControlSize::Sm)
                         .show(ui)
                         .response
@@ -6629,7 +6630,8 @@ impl StencilApp {
                     {
                         bulk = Some(BulkKind::AllSelected);
                     }
-                    let more = Button::new("More new operation actions")
+                    let more = IconButton::new(IconId::new("chevron_down"))
+                        .label("More new operation actions")
                         .size(ControlSize::Sm)
                         .show(ui)
                         .response;
@@ -6649,7 +6651,8 @@ impl StencilApp {
                             _ => BulkKind::ByColour,
                         });
                     }
-                    if Button::new("Add selected to current operation")
+                    if IconButton::new(IconId::new("plus"))
+                        .label("Add selected to current operation")
                         .size(ControlSize::Sm)
                         .show(ui)
                         .response
@@ -6666,6 +6669,8 @@ impl StencilApp {
                     .show(ui, |ui, _| {
                         let out = List::new("Operations")
                             .id_salt("operations-list")
+                            .natural_height(true)
+                            .header(false)
                             .selection(Bind::bound(&mut selection))
                             .columns(vec![
                                 ColumnSpec::toggle(
@@ -6673,11 +6678,8 @@ impl StencilApp {
                                     "Visibility",
                                     ToggleColumn::default(),
                                 ),
-                                ColumnSpec::toggle(
-                                    FILTER_COLUMN,
-                                    "Filter",
-                                    ToggleColumn::default(),
-                                ),
+                                ColumnSpec::toggle(LOCK_COLUMN, "Lock", ToggleColumn::default()),
+                                ColumnSpec::toggle(LINK_COLUMN, "Link", ToggleColumn::default()),
                                 ColumnSpec::new(
                                     NAME_COLUMN,
                                     "Name",
@@ -6687,20 +6689,51 @@ impl StencilApp {
                             .show_items(ui, &source, &mut |key, icx| {
                                 let visual =
                                     visuals.iter().find(|(k, _)| *k == *key).map(|(_, v)| v);
-                                let (eye, filter_on) = match *key {
+                                let (eye, locked, linked, link_name) = match *key {
                                     OpKey::Op(index) => doc
                                         .operations
                                         .get(index)
-                                        .map(|op| (op.visible, !self.hidden_ops.contains(&op.id)))
+                                        .map(|op| {
+                                            let profile = operations::operation_profile(
+                                                op,
+                                                &self.prefs.profiles,
+                                                &self.detached_ops,
+                                            );
+                                            (
+                                                op.visible,
+                                                op.locked,
+                                                profile.is_some(),
+                                                match profile {
+                                                    Some(name) => {
+                                                        format!("Unlink Profile {name}")
+                                                    }
+                                                    None => format!("Link Profile {}", op.name),
+                                                },
+                                            )
+                                        })
                                         .unwrap_or_default(),
-                                    OpKey::Member { .. } => (false, false),
+                                    OpKey::Member { .. } => {
+                                        (false, false, false, String::new())
+                                    }
                                 };
                                 let mut row = ListRow::new(
                                     visual.map(|v| v.label.clone()).unwrap_or_default(),
                                 )
                                 .cells(icx.cells())
                                 .toggle(ToggleCell::eye(EYE_COLUMN, eye))
-                                .toggle(ToggleCell::eye(FILTER_COLUMN, filter_on));
+                                .toggle(ToggleCell::lock(LOCK_COLUMN, locked).always_visible())
+                                .toggle(
+                                    ToggleCell::new(
+                                        LINK_COLUMN,
+                                        ToggleFace::icons(
+                                            IconId::new("link"),
+                                            IconId::new("unlink"),
+                                        ),
+                                        ToggleState::of(linked),
+                                        link_name,
+                                    )
+                                    .always_visible(),
+                                );
                                 if let Some(v) = visual {
                                     if !v.detail.is_empty() {
                                         row = row.detail(v.detail.clone());
@@ -6720,50 +6753,6 @@ impl StencilApp {
                                             move |out| {
                                                 if out.response.clicked() {
                                                     *hit.borrow_mut() = Some((id, out.response));
-                                                }
-                                            },
-                                        );
-                                    }
-                                    // Linked profile: a link glyph unlinks without changing settings.
-                                    if let OpKey::Op(index) = *key
-                                        && let Some(op) = doc.operations.get(index)
-                                        && let Some(name) = operations::operation_profile(
-                                            op,
-                                            &self.prefs.profiles,
-                                            &self.detached_ops,
-                                        )
-                                    {
-                                        let hit = &unlink_click;
-                                        let id = op.id;
-                                        row = row.trailing_field(
-                                            IconButton::new(IconId::new("link"))
-                                                .label(format!("Unlink Profile {name}"))
-                                                .size(ControlSize::Sm),
-                                            move |out| {
-                                                if out.response.clicked() {
-                                                    *hit.borrow_mut() = Some(id);
-                                                }
-                                            },
-                                        );
-                                    }
-                                    // Lock toggle stays visible on the operation row.
-                                    if let OpKey::Op(index) = *key
-                                        && let Some(op) = doc.operations.get(index)
-                                    {
-                                        let hit = &lock_click;
-                                        let id = op.id;
-                                        let locked = op.locked;
-                                        let name = op.name.clone();
-                                        row = row.trailing_field(
-                                            IconButton::new(IconId::new("lock"))
-                                                .label(format!(
-                                                    "{} {name}",
-                                                    if locked { "Unlock" } else { "Lock" }
-                                                ))
-                                                .size(ControlSize::Sm),
-                                            move |out| {
-                                                if out.response.clicked() {
-                                                    *hit.borrow_mut() = Some((id, !locked));
                                                 }
                                             },
                                         );
@@ -6836,10 +6825,6 @@ impl StencilApp {
         if add_to_current {
             self.add_selected_to_current_operation();
         }
-        if let Some(id) = unlink_click.into_inner() {
-            self.detached_ops.insert(id);
-            self.status = "unlinked operation from its profile".to_string();
-        }
         if let Some((id, anchor)) = op_menu_click.into_inner() {
             self.op_menu = Some((id, anchor));
             self.op_menu_open = true;
@@ -6850,13 +6835,6 @@ impl StencilApp {
                 ids: vec![shape],
             }));
         }
-        if let Some((id, locked)) = lock_click.into_inner() {
-            self.run_command(Command::Document(DocumentCommand::OperationSetLocked {
-                id,
-                locked,
-            }));
-        }
-
         for ev in events {
             match ev {
                 CollectionEvent::Open(change) => {
@@ -6887,12 +6865,32 @@ impl StencilApp {
                                     visible: after.on,
                                 },
                             ));
-                        } else if after.column == FILTER_COLUMN {
-                            // View-only filter: never persisted into the document.
+                        } else if after.column == LOCK_COLUMN {
+                            self.run_command(Command::Document(
+                                DocumentCommand::OperationSetLocked {
+                                    id: op.id,
+                                    locked: after.on,
+                                },
+                            ));
+                        } else if after.column == LINK_COLUMN {
+                            let id = op.id;
+                            let name = op.name.clone();
+                            let color = operations::matching_profile(op, &self.prefs.profiles)
+                                .map(|profile| profile.color.clone());
                             if after.on {
-                                self.hidden_ops.remove(&op.id);
+                                self.detached_ops.remove(&id);
+                                if let Some(color) = color {
+                                    self.run_command(Command::Document(
+                                        DocumentCommand::OperationSetColor {
+                                            id,
+                                            color: Some(color),
+                                        },
+                                    ));
+                                }
+                                self.status = format!("linked operation {name}");
                             } else {
-                                self.hidden_ops.insert(op.id);
+                                self.detached_ops.insert(id);
+                                self.status = format!("unlinked operation {name}");
                             }
                         }
                     }
@@ -7127,8 +7125,6 @@ impl StencilApp {
             Remove(u64),
             ToggleVisible(u64),
             SelectMembers(u64),
-            Filter(u64),
-            Unfilter(u64),
         }
         let doc = &self.engine.doc;
         let tags = layers::operation_tags(doc, shape);
@@ -7138,7 +7134,6 @@ impl StencilApp {
             .flat_map(|op| {
                 // The operation's name: ids are canonical, the name is unique per document.
                 let name = &op.name;
-                let filtered = self.hidden_ops.contains(&op.id);
                 [
                     (
                         format!("Remove #{shape} from {name}"),
@@ -7151,18 +7146,6 @@ impl StencilApp {
                     (
                         format!("Select members of {name}"),
                         TagAction::SelectMembers(op.id),
-                    ),
-                    // View-only filter, never persisted into the document (D-09).
-                    (
-                        format!(
-                            "{} {name} from the geometry view",
-                            if filtered { "Show" } else { "Hide" }
-                        ),
-                        if filtered {
-                            TagAction::Unfilter(op.id)
-                        } else {
-                            TagAction::Filter(op.id)
-                        },
                     ),
                 ]
             })
@@ -7209,12 +7192,6 @@ impl StencilApp {
                         .map(|op| op.members.clone())
                         .unwrap_or_default();
                     self.set_selection(members);
-                }
-                TagAction::Filter(op_id) => {
-                    self.hidden_ops.insert(op_id);
-                }
-                TagAction::Unfilter(op_id) => {
-                    self.hidden_ops.remove(&op_id);
                 }
             }
             self.tag_popup = None;
@@ -10447,6 +10424,7 @@ impl eframe::App for StencilApp {
                 .handle_menu_action(TopMenuAction::ShowPanel(panel));
         }
         content.app.retain_valid_selection();
+        content.app.operation_overlays(ui);
         content.app.new_document_dialog(ui);
         content.app.spelling_dialog(ui);
         content.app.design_file_compatibility_dialog(ui);
@@ -14452,57 +14430,6 @@ mod ui_e2e {
         let ops = &h.state().engine.doc.operations;
         assert_eq!(ops.len(), before + 1);
         assert_eq!(ops.last().expect("new op").members, vec![1, 2]);
-    }
-
-    #[test]
-    fn view_only_filter_hides_geometry_assigned_to_the_filtered_operation() {
-        let mut h = boot();
-        // Two rects, both unassigned (no groups): the auto cut pass covers them.
-        for (x, y) in [(5.0, 5.0), (20.0, 5.0)] {
-            h.state_mut().run_command(Command::ShapeAddRect {
-                x,
-                y,
-                width: 10.0,
-                height: 10.0,
-            });
-        }
-        h.state_mut().open_geo_groups.insert(UNASSIGNED_GROUP);
-        h.run();
-        assert!(has_row_containing(&h, "#1, #1"));
-        assert!(has_row_containing(&h, "#2, #1"));
-
-        // A second operation over shape #1 only, via the row hammer.
-        click(&mut h, "New operation from #1");
-        assert_eq!(h.state().engine.doc.operations.len(), 2);
-        let cut_name = h.state().engine.doc.operations[0].name.clone();
-
-        // Filter the auto cut operation out of the geometry view through the tag
-        // overflow menu: #2's only operation is filtered, so its row hides; #1
-        // still runs in the hammered pass and stays.
-        click(&mut h, "Operations of #1");
-        click_menu(&mut h, &format!("Hide {cut_name} from the geometry view"));
-
-        // "#2, #1" is shape #2's row label (label + its only tag chip); row #1's
-        // label "#1, #1 #2" must not match it.
-        assert!(
-            !has_row_containing(&h, "#2, #1"),
-            "the shape whose only operation is filtered out is hidden"
-        );
-        assert!(
-            has_row_containing(&h, "#1, #1 #2"),
-            "the shape with another operation stays"
-        );
-        // The filter is view-only: the document is untouched.
-        assert_eq!(h.state().engine.doc.operations.len(), 2);
-        assert!(h.state().engine.doc.operations[0].visible);
-        assert_eq!(h.state().engine.doc.operations[0].members.len(), 2);
-
-        click(&mut h, "Operations of #1");
-        click_menu(&mut h, &format!("Show {cut_name} from the geometry view"));
-        assert!(
-            has_row_containing(&h, "#2, #1"),
-            "unfiltering shows the shape again"
-        );
     }
 
     #[test]
