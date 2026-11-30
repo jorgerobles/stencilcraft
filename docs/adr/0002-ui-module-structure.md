@@ -171,14 +171,14 @@ from the files saved at the start of the phase.
 - Four Gherkin scenarios fail (`gherkin: 51 passed, 4 failed, 0 gaps open, 0 skipped`):
   - `inspector.feature:7` the inspector shows the effective operation of the selected shape
   - `inspector.feature:14` selecting an operation shows it in the inspector
-  - `menus_and_panels.feature:7` the Panels menu offers the Geometry and Operations panels
-  - `menus_and_panels.feature:12` the Panels menu offers the Profiles panel
+  - `menus_and_panels.feature:7` the Window menu offers the Geometry and Operations panels
+  - `menus_and_panels.feature:12` the Window menu offers the Profiles panel
 
   This is a gap between the specs and the UI on this branch. The phase deliberately did not
   touch it. These scenarios run inside the single unit test `specs::gherkin_specs`, so
   `cargo test -p stencilcraft` reports 223 passed and 1 failed out of 224 (`measured`).
   Since then: the two Panels scenarios pass (the headless harness now draws the menu bar
-  inside the window, and the Panels menu lists Geometry, Operations and Profiles); the two
+  inside the window, and the Window menu lists Geometry, Operations and Profiles); the two
   Inspector scenarios are tagged `@gap` in `inspector.feature`, because the Properties
   panel does not show a shape's operations yet, so the baseline run is green.
 - Clippy: `cargo clippy --workspace` fails on `chunks_exact(3)` in a test of

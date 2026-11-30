@@ -109,7 +109,7 @@ When:
 - `I choose "Remove #1 from cut"`
 - `I click the first operation row`
 - `I click the "Settings" button for operation 1` (gap scenarios)
-- `I open the "Panels" menu`
+- `I open the "Window" menu`
 
 Then:
 
