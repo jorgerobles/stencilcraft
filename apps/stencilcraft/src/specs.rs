@@ -102,23 +102,31 @@ impl World {
     }
 }
 
-fn parse_dir(dir: &Path) -> Vec<Feature> {
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|rd| {
-            rd.filter_map(|e| e.ok())
-                .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|x| x == "feature"))
-                .collect()
-        })
-        .unwrap_or_default();
+/// Every `.feature` file in `dir`, in name order. A directory or file that cannot be read
+/// is an error naming its path: a feature that silently drops out would let the run pass
+/// without its scenarios.
+fn parse_dir(dir: &Path) -> Result<Vec<Feature>, String> {
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(|e| format!("{}: {e}", dir.display()))?.path();
+        if path.extension().is_some_and(|x| x == "feature") {
+            paths.push(path);
+        }
+    }
     paths.sort();
-    paths.into_iter().filter_map(|p| parse_file(&p)).collect()
+    paths.iter().map(|p| parse_file(p)).collect()
 }
 
-fn parse_file(path: &Path) -> Option<Feature> {
-    let text = std::fs::read_to_string(path).ok()?;
+fn parse_file(path: &Path) -> Result<Feature, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let name = path
+        .file_stem()
+        .ok_or_else(|| format!("{}: no file name", path.display()))?
+        .to_string_lossy()
+        .into_owned();
     let mut feature = Feature {
-        name: path.file_stem()?.to_string_lossy().into_owned(),
+        name,
         path: path.to_path_buf(),
         scenarios: Vec::new(),
     };
@@ -189,7 +197,7 @@ fn parse_file(path: &Path) -> Option<Feature> {
         }
     }
     flush(&mut current, &mut feature.scenarios);
-    Some(feature)
+    Ok(feature)
 }
 
 fn nums(text: &str) -> Vec<u64> {
@@ -1206,7 +1214,7 @@ fn write_gaps(
 fn gherkin_specs() {
     let include_gaps = std::env::var("SPEC_INCLUDE_GAPS").is_ok_and(|v| v == "1");
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/features");
-    let features = parse_dir(&dir);
+    let features = parse_dir(&dir).unwrap_or_else(|e| panic!("cannot read the specs: {e}"));
     assert!(
         !features.is_empty(),
         "no .feature files under {}",
@@ -1275,4 +1283,26 @@ fn gherkin_specs() {
             failures.join("\n\n")
         );
     }
+}
+
+#[test]
+fn an_unreadable_feature_file_fails_discovery_with_its_path() -> Result<(), String> {
+    let dir = std::env::temp_dir().join(format!("sc-specs-discovery-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let bad = dir.join("broken.feature");
+    // Not valid UTF-8.
+    std::fs::write(&bad, [0xff, 0xfe, 0xfd]).map_err(|e| e.to_string())?;
+    let found = parse_dir(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    let Err(message) = found else {
+        return Err("an unreadable feature must not be skipped".into());
+    };
+    assert!(message.contains("broken.feature"), "{message}");
+    Ok(())
+}
+
+#[test]
+fn a_missing_specs_directory_fails_discovery() {
+    let dir = std::env::temp_dir().join(format!("sc-specs-missing-{}", std::process::id()));
+    assert!(parse_dir(&dir).is_err());
 }
