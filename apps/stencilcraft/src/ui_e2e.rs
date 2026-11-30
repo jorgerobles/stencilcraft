@@ -1,7 +1,13 @@
-use super::*;
+use crate::StencilApp;
+use crate::bulk::{BulkKind, SimilarBy};
+use crate::operations;
+use crate::rows::{GeoKey, Highlight};
+use crate::ui_e2e;
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use stencilcraft_engine::Command;
+use stencilcraft_engine::document::DocumentCommand;
 use stencilcraft_ui_egui::layers::UNASSIGNED_GROUP;
 
 pub(crate) type App = Harness<'static, StencilApp>;

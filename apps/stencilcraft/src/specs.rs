@@ -15,16 +15,19 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
+use eframe::egui;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use stencilcraft_engine::ProductionCommand;
+use stencilcraft_engine::document::DocumentCommand;
+use stencilcraft_engine::{Command, ProductionCommand};
 
+use crate::rows::{GeoKey, Highlight, OpKey};
 use crate::ui_e2e::{
     App, add_nested_fixture, boot, boot_inspector, boot_menu, boot_ops_profiles, boot_profiles,
     boot_workspace, click, click_menu, drag_row_containing, drag_row_containing_with, expand_all,
     has, has_label_containing, has_row_containing, raw_click_first_label, raw_click_label,
     raw_click_row_containing, raw_double_click_label_containing,
 };
-use crate::*;
+use crate::{StencilApp, operations};
 
 #[derive(Debug)]
 struct Scenario {

@@ -83,8 +83,6 @@ mod profile_popovers;
 mod profile_root;
 mod selection_menu;
 mod profiles_panel;
-#[cfg(test)]
-use bulk::BulkKind;
 use bulk::{PendingBulk, SimilarBy};
 mod rows;
 use rows::{GeoKey, Highlight, OpKey, TagTarget};
