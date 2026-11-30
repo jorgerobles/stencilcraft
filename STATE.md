@@ -4,9 +4,9 @@ current_phase: 03
 current_phase_name: Per-Operation Laser Output
 status: executing
 stopped_at: Phase 02.1 complete, ready to execute Phase 03
-last_updated: "2026-11-29T18:30:00.000Z"
-last_activity: 2026-11-29
-last_activity_desc: Completed quick task 261129-ui-parity (Gherkin harness deferred)
+last_updated: "2026-11-30T00:00:00.000Z"
+last_activity: 2026-11-30
+last_activity_desc: Completed quick task 261130-uifid (Geometry/Operations/Profiles fidelity, executable Gherkin contract)
 state_head: 3e42d842202a49d30741b0d9223003ae2265c5fc
 progress:
   total_phases: 5
@@ -95,6 +95,8 @@ Recent decisions affecting current work:
 | # | Description | Date | Commit | Status | Directory |
 |---|-------------|------|--------|--------|-----------|
 | 1 | Restore former Geometry/Operations/Profiles dock after upstream rebase | 2026-11-29 | `1012bc2` | complete (Gherkin harness deferred) | [261129-ui-parity](./quick/261129-ui-parity/) |
+| 2 | Editable operation names (pencil/F2, kind follows name) + non-operable double-click highlight | 2026-11-30 | `b6e809b` | complete | [261130-co6](./quick/261130-co6-nombres-de-operacion-editables-y-resalta/) |
+| 3 | Geometry/Operations/Profiles fidelity to the former UI; Gherkin runner executable (51 of 55 scenarios pass); Select similar; colour/link/lock rework | 2026-11-30 | `c425043`, `4d0598b` | complete (4 out-of-scope scenarios open; Make/kerf decisions pending) | [261130-uifid](./quick/261130-uifid-geometry-operations-profiles-fidelity/) |
 
 ## Deferred Items
 
