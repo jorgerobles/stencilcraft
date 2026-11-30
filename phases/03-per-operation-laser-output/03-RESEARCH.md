@@ -12,17 +12,21 @@ LaserCraft already has a deterministic, pure G-code emitter (`lasercraft-core::e
 
 ## Architectural Responsibility Map
 
-| Capability | Primary Tier | Secondary Tier | Rationale |
-|------------|-------------|----------------|-----------|
-| Operation→toolpath resolution (bindings, membership, unassigned filtering) | lasercraft-core (pure) | — | No I/O in core; both CLI and future desktop/MCP call it |
-| G-code byte emission | lasercraft-core::emit | — | Already pure and deterministic; extend, don't duplicate |
-| Job file read/write (JSON) | lasercraft-io | — | The only place bytes are touched |
-| CLI surface (`lasercraft emit/validate`) | lasercraft-cli | — | Thin shell over io + core |
-| Desktop surface (`lasercraft-app`, not yet built) | core emit via same resolve path | lasercraft-io for save | PRD §7 names it; must not reimplement emission |
-| MCP surface (`lasercraft-mcp`, not yet built) | core emit via same resolve path | — | Sibling pattern exists in stencilcraft-planning `crates/mcp` (`export.gcode` tool calls the shared export fn) |
-| Machine profile | lasercraft-core::machine | persisted via CLI `--machine` JSON | Single `MachineProfile` type shared by all surfaces |
+Refreshed 2026-11-30 for the StencilCraft crates (assumes ADR 0003 decision 1A; the lab sections below apply only under 1B). Each tier is where the capability lives, not who calls it.
 
-## Current Architecture for G-Code Generation
+| Capability | Primary tier | Secondary tier | Rationale |
+|------------|-------------|----------------|-----------|
+| Tool/strategy dispatch (generic registry, skip semantics) | `crates/dispatch` (std only) | none | Portable, no dependency, lets a strategy be added without touching others (OUT-06) |
+| Operation walk, per-operation settings, Laser driver and strategies, warnings | `crates/gcode` (`export_report`) | craft-libs `Process`/`Strategy`/`OperationSettings` | App policy; document model already provides the two axes |
+| G-code syntax, safe comments, feed and pass writing | craft-libs `craft-gcode` (`Writer`, new `set_passes`) | none | Reusable output code lives in craft-libs (AGENTS 9) |
+| Document operations and membership | craft-libs `stencilcraft-document` via `crates/doc` | none | `Document::validate` owns finite and range checks |
+| Desktop export action and status line | `apps/stencilcraft` (helper `export_gcode_text`) | none | Calls the one export function |
+| CLI export and stderr warnings | `apps/stencilcraft-cli` (`pipeline.rs`, `run.rs`) | none | Thin shell |
+| MCP `export.gcode` | `crates/mcp` | none | Writes under the write root, returns `{path, warnings}` |
+| Profiles: definitions, dedupe, migration, lenient load | `apps/stencilcraft` (`operations.rs`, prefs in `main.rs`) | craft-settings store | App preferences |
+| Profiles panel creator | `apps/stencilcraft` (`profiles_panel`) | craft-ui widgets | Existing panel, no new panel |
+
+## Current Architecture for G-Code Generation (rustfactor lab; applies only if ADR 0003 picks 1B, otherwise historical)
 
 All verified by reading source this session.
 
@@ -97,21 +101,21 @@ From `refs/craft-libs/crates/stencilcraft-document/src/production.rs` (read this
 4. **`--passes` CLI flag vs `Operation.passes`.** If the flag silently overrides per-operation passes, CLI output diverges from desktop/MCP (OUT-03). Decide once: flag = global multiplier/override applied by resolve, or remove it.
 5. **Bindings referencing missing shapes/operations.** Untrusted job files: resolve must return calm `Err`, never panic — core denies `unwrap`/`panic` (lib.rs:5-11). Dangling binding → error or skip, planner must pick; skipping silently hides data loss, erroring breaks OUT-04 on old files.
 6. **Unassigned shapes leaking via `toolpaths`.** `JobFile.toolpaths` is a flat list; if emit reads it directly, unassigned geometry leaks (OUT-05 fails). Emit only resolved, bound toolpaths.
-7. **Score-as-laser confusion.** Document model maps `Score → Process::Creaser`, but LaserCraft's `ToolpathKind::Score` is emitted as a laser pass. For Phase 3 all three of Cut/Engrave/Score emit laser G-code with their own S/F — confirm this matches user expectation before locking.
+7. **Score-as-laser confusion (decision pending, see Open Question 4).** The document model maps `Score` to `Process::Creaser`, but today StencilCraft's export emits it as a laser pass. Whether it is skipped with a warning (2A) or kept as a laser pass until the Creaser tool has a driver (2B) is the operator's decision in plan 03-10; the planner does not lock it.
 
 ## Validation Architecture
 
-`workflow.nyquist_validation` is enabled (`.planning/config.json`). Existing pattern: one integration binary per crate (`crates/lasercraft-core/tests/emit.rs` with golden-bytes asserts, `lasercraft-io/tests/job_io.rs`, `lasercraft-grbl/tests/window.rs`).
+`workflow.nyquist_validation` is enabled. The requirement to relation to test to command map is in `03-VALIDATION.md` (StencilCraft crates: `stencilcraft-dispatch`, `stencilcraft-gcode`, `stencilcraft-cli`, `stencilcraft-mcp`, `stencilcraft`; craft-libs `craft-gcode`). Summary:
 
-| Req | Behavior | Test | Command |
-|-----|----------|------|---------|
-| OUT-01 | per-operation S/F/passes in output | golden test: 3 ops with distinct params → assert distinct `S`/`F`/`; pass n` counts | `cargo test -p lasercraft-core` |
-| OUT-02 | same shape in Engrave+Cut → two ordered blocks | golden test asserting block order and repeated geometry | `cargo test -p lasercraft-core` |
-| OUT-03 | CLI vs in-process bytes identical | run CLI binary on fixture job, `assert_eq!` with `emit_job` output | `cargo test -p lasercraft-cli` (or shell golden in core tests) |
-| OUT-04 | save→load→emit byte-identical | round-trip test through `lasercraft_io::save_job`/`load_job` | `cargo test -p lasercraft-io` + core |
-| OUT-05 | unassigned shape absent | job with unbound toolpath → assert geometry coords absent from output | `cargo test -p lasercraft-core` |
+| Req | Behaviour | Where | Command |
+|-----|-----------|-------|---------|
+| OUT-01, 02, 05 | per-operation S/F/passes, shared-shape order, unassigned absent, legacy bytes pinned | `crates/gcode/tests/it/main.rs` | `cargo --config PATCH test -p stencilcraft-gcode --test it` |
+| OUT-03 | desktop helper, CLI and MCP bytes equal | `apps/stencilcraft-cli/tests/e2e.rs`, `apps/stencilcraft` tests | `cargo --config PATCH test -p stencilcraft-cli --test e2e -- gcode_` |
+| OUT-04 | save, load, export equal | `crates/gcode/tests/it/roundtrip.rs` | `... -- roundtrip::` |
+| OUT-06 | dispatch skip and isolation; driverless tools per ADR policy; hardening | `crates/dispatch/tests/it/main.rs`, gcode tests | `cargo test -p stencilcraft-dispatch`; gcode command above |
+| OUT-07 | definitions, dedupe, migration, hostile prefs, creator | `apps/stencilcraft` tests | `cargo test -p stencilcraft` |
 
-Wave 0 gaps: new `layout.rs`/resolve tests file; cross-surface parity fixture job JSON; no new framework needed (std `assert_eq!` on bytes, matching existing style).
+`PATCH` is the per-invocation craft-libs patch file passed with `cargo --config` until plan 03-09.
 
 ## Security Domain
 
@@ -130,15 +134,19 @@ Wave 0 gaps: new `layout.rs`/resolve tests file; cross-surface parity fixture jo
 
 | # | Claim | Section | Risk if Wrong |
 |---|-------|---------|---------------|
-| A1 | Desktop and MCP surfaces will be new thin crates over `lasercraft-core`, not reimplementations (PRD §7 names `lasercraft-app`/`lasercraft-mcp`) [ASSUMED] | Surfaces | If a surface reimplements emission, OUT-03 fails by design |
-| A2 | Operation-major pass nesting (all passes of op 1, then all of op 2) is the intended reading of "two ordered passes over the same geometry" [ASSUMED] | Implementation | Alternative pass-major order (pass 1 of all ops, then pass 2) changes bytes; confirm with user |
-| A3 | CLI `--passes` will become an override or be removed in favor of persisted `Operation.passes` [ASSUMED] | Pitfalls | Wrong choice silently breaks OUT-03 |
+| A1 | Desktop, CLI and MCP all call one export function in `crates/gcode` (verified 2026-11-30) | Surfaces | None; verified |
+| A2 | Operation-major order across operations; inside one operation the writer traces each contour all its passes then the next contour (legacy bytes) | Implementation | Pass-major order would change legacy bytes with passes above 1 |
+| A3 | Operation settings override export defaults when set (zero power or speed, passes 1 mean not set); the CLI and MCP knobs remain as defaults | Implementation | An operation set to passes 1 cannot override an explicit passes 3 (documented) |
+| A4 | StencilCraft owns the pipeline (ADR 0003 decision 1A) | Ownership | 1B or 1C re-plan 03-05 or 03-02 |
+| A5 | Tools without a driver are skipped with a warning (2A) or keep emitting (2B) | Behaviour | Operator decision 2 in 03-10 |
 
-## Open Questions — RESOLVED
+## Open Questions
 
-1. **Pass-major vs operation-major ordering** for multi-pass multi-operation jobs (A2) — **RESOLVED: operation-major** (matches "Cut is normally last", Phase 1 CONTEXT specifics). All passes of operation 1 complete before operation 2 begins.
-2. **Dangling bindings**: **RESOLVED: error** with a clear message for OUT-04 safety. A job referencing a non-existent shape/operation binding fails loudly rather than silently skipping.
-3. **`emit` signature**: **RESOLVED: new `emit_job` wrapper** — keeps existing golden tests valid while adding the operation-aware path.
+1. Pass-major vs operation-major ordering: RESOLVED, operation-major across operations (A2).
+2. Dangling members: RESOLVED, `Document::validate` and the shape lookup skip or reject them before the exporter; no panic.
+3. `emit` signature: RESOLVED for StencilCraft, `export` stays as a text-only wrapper and `export_report` adds warnings.
+4. Score, Draw, Punch and PrintThenCut without a driver: OPEN until the operator answers decision 2 in plan 03-10 (2A skip with a warning, 2B keep emitting). Not resolved by the planner.
+5. Repository ownership: OPEN until decision 1 in plan 03-10.
 
 ## Sources
 
@@ -163,3 +171,7 @@ Wave 0 gaps: new `layout.rs`/resolve tests file; cross-surface parity fixture jo
 
 **Research date:** 2026-11-24
 **Valid until:** 2026-12-24
+
+## Revision note, 2026-11-30
+
+OUT-06 and OUT-07 were added. The Score-as-laser question (pitfall 7) is resolved: Score maps to `Process::Creaser`, which has no laser driver, so it is skipped with a warning. The output pipeline is planned in StencilCraft (`crates/gcode`), not the lab; see `03-REVISION.md` for the ownership table and the changelog. Sections above that describe `lasercraft-core` apply only if the operator picks option B in plan 03-01.

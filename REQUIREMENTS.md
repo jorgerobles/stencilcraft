@@ -36,6 +36,15 @@
 - [x] **GEO-07**: Bulk creation supports by-colour / all-selected / each-selected, with a confirmation above a preference threshold (default 10).
 - [x] **GEO-08**: v1 documents still migrate to the revised first-class-operation model; the unpublished v2 format is revised in place (no v3, no v2 migration).
 
+### UI Module Decomposition (Phase 2.2)
+
+- [ ] **REFAC-01**: The Geometry, Operations and Profiles panels, their popovers and dialogs, and the row sources, keys and drag payloads introduced by this milestone each live in their own module, with an explicit `pub(crate)` surface.
+- [ ] **REFAC-02**: Behaviour is unchanged: the same tests and Gherkin scenarios pass, none is deleted or weakened, and the moves are one per commit.
+- [ ] **REFAC-03**: Our tests move with the code they cover; `specs.rs` and the kittest harness no longer depend on a glob import of the crate root.
+- [ ] **REFAC-04**: `docs/adr/0002-ui-module-structure.md` documents the state of the code that is not ours, a target module map, an extraction order, the risks and the trigger for a library-crate split, with no code change.
+- [ ] **REFAC-05**: Our long functions (`operations_panel`, `geometry_panel`) are split into named steps in commits separate from the moves.
+- [ ] **REFAC-06**: `AGENTS.md` (Layout) and `docs/development.md` describe the new modules.
+
 ### Laser Output
 
 - [ ] **OUT-01**: Layout and G-code emit per-operation power, feed, and passes.
@@ -43,6 +52,8 @@
 - [ ] **OUT-03**: Desktop, CLI, and MCP produce byte-identical output for the same persisted job.
 - [ ] **OUT-04**: Reopening a job reproduces the same operation order and output bytes.
 - [ ] **OUT-05**: Unassigned shapes are absent from emitted jobs unless the user explicitly assigns them.
+- [ ] **OUT-06**: An operation is a tool (the physical process: laser, pen, creaser, punch, print) plus a strategy (how the tool covers the geometry: line, fill, kiss cut, perforate, drill, ...) plus parameters, and output is organised along those two axes: the tool decides the machine dialect and power mode, the strategy decides the strokes. Cut, Engrave and Score no longer share one code path by accident.
+- [ ] **OUT-07**: Profiles are built from a tool and a strategy. Creating a profile (explicitly, or by extracting profiles from operations) reuses an existing tool/strategy definition when one matches, instead of duplicating it, and a profile can be created by choosing an existing one.
 
 ### Shape Compaction (Phase 5)
 
@@ -53,6 +64,20 @@
 - [ ] **NEST-05**: A nest is applied through registered commands as one undo step, identical from desktop, CLI and MCP.
 - [ ] **NEST-06**: Nesting only moves shapes rigidly; geometry, operations and memberships are untouched.
 - [ ] **NEST-07**: The UI offers a Nest action with its options and shows the sheet utilisation and any part that did not fit.
+
+### Sweep Fill and Raster (Phase 6)
+
+- [ ] **SWEEP-01**: An Engrave operation fills a region with parallel scan lines at a configured interval and angle, clipped to the region under the even-odd rule, in a deterministic order.
+- [ ] **SWEEP-02**: Scan lines can alternate direction (serpentine) and carry an overscan run-up and run-out with the laser off.
+- [ ] **SWEEP-03**: An optional second family at 90 degrees (cross hatch) is emitted after the first.
+- [ ] **SWEEP-04**: The fill parameters are stored with the operation, round-trip through save and reload, and older documents load unchanged.
+- [ ] **SWEEP-05**: Sweep output goes through the per-operation pipeline and is byte-identical from desktop, CLI and MCP.
+- [ ] **SWEEP-06**: Invalid, non-finite or out-of-range parameters and oversized regions are errors, never panics or hangs.
+- [ ] **RASTER-01**: An image burns by scan lines at a configured interval with threshold, dither or grayscale power, with invert.
+- [ ] **RASTER-02**: Consecutive pixels of equal power merge into one run; white pixels are rapid laser-off moves; lines alternate direction and carry overscan.
+- [ ] **RASTER-03**: A raster operation names an image through the document model, and its parameters round-trip.
+- [ ] **RASTER-04**: Raster output goes through the per-operation pipeline and is byte-identical from desktop, CLI and MCP.
+- [ ] **RASTER-05**: Hostile images, invalid parameters and oversized scan grids are errors, never panics or hangs; fixtures are generated in code.
 
 ### Planning
 
@@ -76,11 +101,6 @@ Deferred to a separate GSD milestone after the document-organization product shi
 - **RECOVERY-01**: A job checkpoint records the completed line index.
 - **RECOVERY-02**: Reconnect resumes without re-cutting completed geometry and keeps the beam off until safe.
 
-### Raster
-
-- **RASTER-01**: Threshold, dither, DPI, overscan, and per-pixel power match the reference behaviour.
-- **RASTER-02**: `joinPixel` and bidirectional raster parity are covered by golden images.
-- **RASTER-03**: Raster jobs use the same persisted operation model as vector jobs.
 
 ### Tangential Knife (M3)
 
@@ -132,11 +152,19 @@ Which phases cover which requirements. Updated during roadmap creation.
 | GEO-06 | Phase 2.1 | Complete |
 | GEO-07 | Phase 2.1 | Complete |
 | GEO-08 | Phase 2.1 | Complete |
+| REFAC-01 | Phase 2.2 | Pending |
+| REFAC-02 | Phase 2.2 | Pending |
+| REFAC-03 | Phase 2.2 | Pending |
+| REFAC-04 | Phase 2.2 | Pending |
+| REFAC-05 | Phase 2.2 | Pending |
+| REFAC-06 | Phase 2.2 | Pending |
 | OUT-01 | Phase 3 | Pending |
 | OUT-02 | Phase 3 | Pending |
 | OUT-03 | Phase 3 | Pending |
 | OUT-04 | Phase 3 | Pending |
 | OUT-05 | Phase 3 | Pending |
+| OUT-06 | Phase 3 | Pending |
+| OUT-07 | Phase 3 | Pending |
 | PLAN-01 | Phase 4 | Pending |
 | PLAN-02 | Phase 4 | Pending |
 | PLAN-03 | Phase 4 | Pending |
@@ -147,10 +175,21 @@ Which phases cover which requirements. Updated during roadmap creation.
 | NEST-05 | Phase 5 | Pending |
 | NEST-06 | Phase 5 | Pending |
 | NEST-07 | Phase 5 | Pending |
+| SWEEP-01 | Phase 6 | Pending |
+| SWEEP-02 | Phase 6 | Pending |
+| SWEEP-03 | Phase 6 | Pending |
+| SWEEP-04 | Phase 6 | Pending |
+| SWEEP-05 | Phase 6 | Pending |
+| SWEEP-06 | Phase 6 | Pending |
+| RASTER-01 | Phase 6 | Pending |
+| RASTER-02 | Phase 6 | Pending |
+| RASTER-03 | Phase 6 | Pending |
+| RASTER-04 | Phase 6 | Pending |
+| RASTER-05 | Phase 6 | Pending |
 
 **Coverage:**
-- v1 requirements: 37 total
-- Mapped to phases: 37
+- v1 requirements: 56 total
+- Mapped to phases: 56
 - Unmapped: 0 ✓
 
 ---

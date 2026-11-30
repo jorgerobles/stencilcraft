@@ -24,9 +24,11 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 1: Operation-First Document Model** - Geometry stored once, ordered operation layers, N:M membership, v1 migration
 - [x] **Phase 2: Layer/Operations UI and Assignment** - Real Layers menu, operation-required layers, assignment and ordering UX
 - [x] **Phase 2.1: Geometry/Operations Separation (INSERTED)** - Import keeps source nesting as groups; operations become first-class entities (v2 revised in place, no v3) (completed 2026-11-25)
+- [ ] **Phase 2.2: UI Module Decomposition (INSERTED)** - Move our Geometry/Operations/Profiles UI out of the 15,000-line `main.rs` into feature modules with no behaviour change, and write an ADR for the code that is not ours
 - [ ] **Phase 3: Per-Operation Laser Output** - Power/feed/passes per operation, ordered multi-pass shapes, desktop/CLI/MCP byte parity
 - [ ] **Phase 4: Job Planning and Laser Features** - 2-opt and start-point ordering with measured travel, tabs/overcut/focus
 - [ ] **Phase 5: Shape Compaction (Nesting)** - Opt-in polygon nesting (no-fit-polygon placement, spacing, rotations, part-in-part, seeded GA) beside the unchanged skyline default; applied through undoable commands
+- [ ] **Phase 6: Laser Sweep Fill and Raster** - Scan-line fill and image raster as per-operation output, specified from first principles (clean room); builds on Phase 3
 
 ## Phase Details
 
@@ -108,26 +110,55 @@ Decimal phases appear between their surrounding integers in numeric order.
 
 **Out of scope**: kerf redraw bug (separate PR: repaint only when not dragging); Phase 3 output; per-frame `Document::clone` latency.
 
+### Phase 2.2: UI Module Decomposition (INSERTED)
+**Goal**: The Geometry, Operations and Profiles UI that this milestone introduced lives in its own cohesive modules instead of `main.rs`, with no behaviour change, and an ADR records how to untangle the rest of `main.rs`, which is not ours.
+**Mode:** mvp
+**Depends on**: Phase 2.1. Best done on the UI port PR branch before that PR is opened or merged: it is our code, so moving it does not conflict with upstream.
+**Requirements**: REFAC-01, REFAC-02, REFAC-03, REFAC-04, REFAC-05, REFAC-06
+**Context**: `02.2-CONTEXT.md` (measured: our part is about 2,600 of 14,929 lines; `operations_panel` 620, `geometry_panel` 326)
+**Success Criteria** (what must be TRUE):
+  1. The panels, popovers, dialogs, row sources and keys, and bulk and Select similar logic that we added live in their own modules and no longer in `main.rs`.
+  2. `cargo test`, `cargo clippy -D warnings` and `cargo fmt --check` give the same results as before; no test is deleted or weakened; the Gherkin runner passes the same 51 of 55 scenarios.
+  3. The kittest harness and `specs.rs` import what they use and no longer depend on a glob import of the crate root.
+  4. `docs/adr/0002-ui-module-structure.md` records the state of the code that is not ours, a target module map, an extraction order, the risks, and the trigger for a library-crate split, and changes no code.
+  5. `AGENTS.md` (Layout) and `docs/development.md` describe the new modules.
+**Plans**: TBD
+
 ### Phase 3: Per-Operation Laser Output
 **Goal**: A persisted job emits laser G-code per operation — power, feed, and passes — with the same shape cut in multiple ordered passes and identical bytes from every surface.
 **Mode:** mvp
 **Depends on**: Phase 2.1
-**Requirements**: OUT-01, OUT-02, OUT-03, OUT-04, OUT-05
+**Requirements**: OUT-01, OUT-02, OUT-03, OUT-04, OUT-05, OUT-06, OUT-07
 **Success Criteria** (what must be TRUE):
   1. A job containing Cut, Engrave, and Score layers emits each operation's own power, feed, and pass count in the G-code.
   2. A shape assigned to both an Engrave and a Cut layer emits two ordered passes over the same geometry.
   3. The same persisted job exported from desktop, CLI, and MCP produces byte-identical G-code.
   4. Reopening a saved job and re-exporting reproduces the same operation order and identical bytes.
   5. A job containing unassigned shapes emits none of their geometry.
-**Plans**: 3 plans
+  6. Emission is organised by tool and strategy: a Score (creaser) operation is not emitted as a laser pass by accident, and adding a strategy to a tool does not touch the other strategies.
+  7. Creating a profile, by hand or by extraction, reuses an existing tool/strategy definition when one matches and never duplicates it.
+**Plans**: 10 plans (revised 2026-11-30 for OUT-06 and OUT-07, plan-check iteration 1; see `03-REVISION.md`; original lab plans kept in `superseded/`)
 **Wave 1**
-- [ ] 03-01-PLAN.md — resolve + operation-major emit_job + CLI rewiring + golden tests (tracer)
+- [ ] 03-01-PLAN.md — ungated groundwork: verified git recipe, phase branch, ADR stub
 
-**Wave 2** *(blocked on Wave 1 completion)*
-- [ ] 03-02-PLAN.md — CLI-vs-core byte parity + save/load round-trip tests
+**Wave 2** *(blocked on 03-01)*
+- [ ] 03-02-PLAN.md — pure tool/strategy dispatch crate `crates/dispatch` (std only, TDD)
+- [ ] 03-03-PLAN.md — profile definitions, dedupe by (definition, settings), lenient prefs load and safe migration (OUT-07 data)
+- [ ] 03-10-PLAN.md — blocking operator decisions (repository ownership; operations whose tool has no driver) + ADR 0003 (non-autonomous)
 
-**Wave 3** *(blocked on Wave 2 completion)*
-- [ ] 03-03-PLAN.md — resolve integration tests, pass clamping, hostile-input coverage
+**Wave 3** *(03-04 blocked on 03-10; 03-08 blocked on 03-03)*
+- [ ] 03-04-PLAN.md — craft-libs `Writer::set_passes` from craft-libs main (craft-libs PR; patch kept outside the repo)
+- [ ] 03-08-PLAN.md — Profiles panel: create a profile by choosing an existing definition, tool/strategy on rows (OUT-07 UI)
+
+**Wave 4** *(blocked on 03-02, 03-04, 03-10)*
+- [ ] 03-05-PLAN.md — tracer: Laser tool + strategies through the dispatch, per-operation power/feed/passes, driverless tools per ADR policy (OUT-01, 02, 05, 06)
+
+**Wave 5** *(blocked on 03-05)*
+- [ ] 03-06-PLAN.md — desktop, CLI and MCP on `export_report`, three-surface byte parity, warnings surfaced (OUT-03)
+- [ ] 03-07-PLAN.md — save/reload/re-export round trip, hostile settings, requirement coverage, docs (OUT-04)
+
+**Wave 6** *(blocked on all above; non-autonomous)*
+- [ ] 03-09-PLAN.md — craft-libs PR merge (operator), rev bump PR from main, full CI gate
 
 ### Phase 4: Job Planning and Laser Features
 **Goal**: Job ordering measurably reduces travel while laser-specific features — tabs, overcut, and focus/Z — are represented and emitted.
@@ -153,7 +184,63 @@ Decimal phases appear between their surrounding integers in numeric order.
   4. The same input, seed and limits give the same placements; a time or generation cap always returns the best result so far.
   5. Applying a nest is one undo step, moves shapes rigidly (rotation steps, translation), and leaves operations, memberships and geometry intact.
   6. Desktop, CLI and MCP produce the same placements for the same job.
-**Plans**: TBD
+**Plans**: 10 plans
+**Wave 1**
+- [ ] 05-01-PLAN.md — Branch/worktree off upstream main, crates/nest scaffold, lattice + RNG, test helpers, benchmark spike
+**Wave 2**
+- [ ] 05-02-PLAN.md — Region builder, caps from spike, assumptions doc (autonomous)
+- [ ] 05-03-PLAN.md — Exact integer predicates, convex Minkowski sum, convex decomposition
+**Wave 3**
+- [ ] 05-10-PLAN.md — Assumption gate: confirm or revise A-Q1..A-Q10, plus an explicit operator answer on A-D13 (checkpoints; 05-06 onward depend on it)
+- [ ] 05-04-PLAN.md — Tracer: NFP placement with exact verifier, part-in-part, `nest::run` greedy
+**Wave 4**
+- [ ] 05-05-PLAN.md — Seeded GA, determinism, caps, time valve, end-to-end run_bench
+**Wave 5**
+- [ ] 05-06-PLAN.md — Document adapter: blocks, flatten + spacing, outside shelf, skyline baseline, interlock-beats-skyline proofs (needs 05-05)
+**Wave 6**
+- [ ] 05-07-PLAN.md — `shapes.nest` extension, `Effect::ShapesNested`, NEST-02 golden proof, undo, parity
+**Wave 7**
+- [ ] 05-08-PLAN.md — Nesting panel selector + status text, MCP text, docs
+**Wave 8**
+- [ ] 05-09-PLAN.md — Hostile-input sweep, full CI gate, benchmark record
+
+### Phase 6: Laser Sweep Fill and Raster
+**Goal**: An Engrave operation can fill its regions with parallel laser scan lines, and an image can be burned by a raster scan with threshold, dither or grayscale power, both emitted through the per-operation output pipeline with identical bytes from desktop, CLI and MCP.
+**Mode:** mvp
+**Depends on**: Phase 3 (per-operation laser output). Needs a craft-libs change for operation parameters and an image-carrying operation, see `06-CONTEXT.md` D-04, D-05.
+**Requirements**: SWEEP-01, SWEEP-02, SWEEP-03, SWEEP-04, SWEEP-05, SWEEP-06, RASTER-01, RASTER-02, RASTER-03, RASTER-04, RASTER-05
+**Spec**: `06-SPEC.md` (behaviour, first principles, no AGPL source read)
+**Success Criteria** (what must be TRUE):
+  1. A closed shape with a hole, filled at a given interval and angle, emits strokes that stay inside the region, cover it within half an interval, and skip the hole.
+  2. With serpentine on, consecutive scan lines run in opposite directions, and overscan moves are laser-off and lie outside the region.
+  3. A checkerboard image burns runs whose lengths equal the cell size within one pixel, an all-white image emits no laser-on move, and grayscale energy grows with darkness.
+  4. The fill and raster parameters round-trip through save and reload, and an older document loads unchanged.
+  5. The same persisted job exported from desktop, CLI and MCP is byte-identical.
+  6. Hostile images, non-finite or out-of-range parameters and oversized scan grids are errors, never panics or hangs.
+**Plans**: 10 plans (sweep and raster are strategies registered on the Phase 3 tool/strategy dispatch; see `06-VALIDATION.md`; D-11 ownership is assumption A as in Phase 3)
+**Wave 0**
+- [ ] 06-01-PLAN.md — PR A branch and worktree; pure `crates/scan` scaffold, caps, test harness, provenance (SWEEP-06, RASTER-05)
+- [ ] 06-02-PLAN.md — craft-libs PR: `Writer::scan_line` / `ScanMove` (merges after Phase 3's `Writer::set_passes`, 03-04) (SWEEP-02, RASTER-02)
+
+**Wave 1**
+- [ ] 06-03-PLAN.md — sweep fill algorithm (SWEEP-01, 02, 03, 06)
+- [ ] 06-04-PLAN.md — raster algorithm (RASTER-01, 02, 05)
+- [ ] 06-05-PLAN.md — craft-libs PR: strategy override, fill/raster settings, image members; gated on the operations model being on craft-libs main (SWEEP-04, RASTER-03)
+
+**Wave 2** *(blocked on 06-02, 06-05 and Phase 3 plans 03-02, 03-04, 03-05, 03-09; non-autonomous)*
+- [ ] 06-06-PLAN.md — gates by Phase 3 plan, craft-libs rev bump PR
+
+**Wave 3** *(blocked on 06-06, 06-03, 03-02, 03-05)*
+- [ ] 06-07-PLAN.md — Fill body = sweep, registered on the Phase 3 Laser driver; end to end through `export_report`
+
+**Wave 4**
+- [ ] 06-08-PLAN.md — Raster strategy registered on the Laser driver, image members, hostile images
+
+**Wave 5** *(non-autonomous: visual check)*
+- [ ] 06-09-PLAN.md — three-surface parity for fill and raster, popover sections, docs and provenance
+
+**Wave 6**
+- [ ] 06-10-PLAN.md — Fill and Raster in the profile definitions (OUT-07 extension)
 
 ## Next Milestone (Not in This Roadmap)
 
@@ -162,12 +249,11 @@ document-organization product ships:
 
 - **STREAM-01..04**: byte-accurate GRBL in-flight window, `GcodeProtocol` integration, pause/resume/abort, mock transport.
 - **RECOVERY-01..02**: durable checkpoint, beam-safe resume after reconnect.
-- **RASTER-01..03**: threshold/dither/DPI/overscan/joinPixel/bidirectional parity on golden images.
 
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 1 → 2 → 2.1 → 3 → 4, with Phase 5 able to run alongside 3 and 4
+Phases execute in numeric order: 1 → 2 → 2.1 → 2.2 → 3 → 4, with Phase 2.2 done on the UI port branch before that PR opens and ahead of the UI work in Phases 5 and 6, and with Phase 5 able to run alongside 3 and 4
 (Phase 3 depends on the model from Phase 2.1; Phase 5 needs only the geometry model, so it can start now.)
 
 | Phase | Plans Complete | Status | Completed |
@@ -175,6 +261,8 @@ Phases execute in numeric order: 1 → 2 → 2.1 → 3 → 4, with Phase 5 able 
 | 1. Operation-First Document Model | 4/4 | Complete | 2026-11-24 |
 | 2. Layer/Operations UI and Assignment | 5/5 | Complete | 2026-11-24 |
 | 2.1. Geometry/Operations Separation (INSERTED) | 3/3 | Complete    | 2026-11-25 |
-| 3. Per-Operation Laser Output | 0/3 | Planned | - |
+| 2.2. UI Module Decomposition (INSERTED) | 0/TBD | Context captured (auto discuss done) | - |
+| 3. Per-Operation Laser Output | 0/10 | Replanned (OUT-06, OUT-07 added) | - |
 | 4. Job Planning and Laser Features | 0/TBD | Not started | - |
 | 5. Shape Compaction (Nesting) | 0/TBD | Context captured | - |
+| 6. Laser Sweep Fill and Raster | 0/TBD | Spec and context written | - |
