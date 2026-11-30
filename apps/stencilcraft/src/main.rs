@@ -5707,7 +5707,6 @@ impl StencilApp {
         let mut edit: Option<(usize, egui::Response)> = None;
         let mut recolor_click: Option<(usize, egui::Response)> = None;
         let mut extract = false;
-        let mut new_profile = false;
         let mut import = false;
         let mut export = false;
 
@@ -5723,15 +5722,6 @@ impl StencilApp {
                         .clicked()
                     {
                         extract = true;
-                    }
-                    if IconButton::new(IconId::new("plus"))
-                        .label("New profile")
-                        .size(ControlSize::Sm)
-                        .show(ui)
-                        .response
-                        .clicked()
-                    {
-                        new_profile = true;
                     }
                     #[cfg(not(target_arch = "wasm32"))]
                     {
@@ -5762,11 +5752,6 @@ impl StencilApp {
                 let _ = Section::new("Profiles")
                     .id_salt("profiles-header")
                     .show(ui, |ui, _| {
-                        if self.prefs.profiles.is_empty() {
-                            let _ = Text::new("No operation profiles yet")
-                                .shade(Shade::Muted)
-                                .show(ui);
-                        }
                         for (index, profile) in self.prefs.profiles.iter().enumerate() {
                             let name = profile.name.clone();
                             let count = operations::linked_count(
@@ -5777,46 +5762,27 @@ impl StencilApp {
                             let color = operations::profile_color(profile);
                             let summary = profile.summary();
                             ui.horizontal(|ui| {
-                                let (rect, resp) = ui.allocate_exact_size(
-                                    egui::vec2(18.0, 16.0),
-                                    egui::Sense::hover(),
-                                );
                                 let linked_label = if count == 0 {
                                     format!("No operations linked to Profile {name}")
                                 } else {
                                     format!("{count} linked to Profile {name}")
                                 };
-                                resp.widget_info(|| {
-                                    egui::WidgetInfo::labeled(
-                                        egui::accesskit::Role::Image,
-                                        true,
-                                        &linked_label,
-                                    )
-                                });
-                                ui.painter().text(
-                                    rect.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    "⛓",
-                                    egui::FontId::proportional(12.0),
-                                    ui.visuals().weak_text_color(),
-                                );
-                                let swatch = ui.add(
-                                    egui::Button::new("")
-                                        .fill(color)
-                                        .min_size(egui::vec2(16.0, 16.0)),
-                                );
-                                swatch.widget_info(|| {
-                                    egui::WidgetInfo::labeled(
-                                        egui::accesskit::Role::Button,
-                                        true,
-                                        format!("Profile colour {name}"),
-                                    )
-                                });
-                                if swatch.clicked() {
-                                    recolor_click = Some((index, swatch));
+                                IconButton::new(IconId::new("link"))
+                                    .label(linked_label)
+                                    .size(ControlSize::Sm)
+                                    .show(ui);
+                                let swatch = Swatch::new(
+                                    format!("Profile colour {name}"),
+                                    Srgba::from(color),
+                                )
+                                .show(ui);
+                                if swatch.clicked {
+                                    recolor_click = Some((index, swatch.response));
                                 }
                                 if Button::new(format!("Profile {name}"))
+                                    .variant(Variant::GHOST)
                                     .size(ControlSize::Sm)
+                                    .room_for("Profile Engrave")
                                     .show(ui)
                                     .response
                                     .on_hover_text(format!(
@@ -5862,17 +5828,6 @@ impl StencilApp {
                 self.color_popup_dirty = false;
                 self.profile_color_popup = Some((index, anchor));
             }
-        }
-        if new_profile {
-            let id = self.prefs.profiles.iter().map(|p| p.id).max().unwrap_or(0) + 1;
-            let name = format!("Profile {id}");
-            self.prefs.profiles.push(operations::Profile::new(
-                id,
-                name,
-                stencilcraft_doc::OperationKind::Cut,
-                "#7f7f7f",
-            ));
-            self.save_prefs();
         }
         if extract {
             let added =
