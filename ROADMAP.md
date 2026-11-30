@@ -26,6 +26,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 2.1: Geometry/Operations Separation (INSERTED)** - Import keeps source nesting as groups; operations become first-class entities (v2 revised in place, no v3) (completed 2026-11-25)
 - [ ] **Phase 3: Per-Operation Laser Output** - Power/feed/passes per operation, ordered multi-pass shapes, desktop/CLI/MCP byte parity
 - [ ] **Phase 4: Job Planning and Laser Features** - 2-opt and start-point ordering with measured travel, tabs/overcut/focus
+- [ ] **Phase 5: Shape Compaction (Nesting)** - Opt-in polygon nesting (no-fit-polygon placement, spacing, rotations, part-in-part, seeded GA) beside the unchanged skyline default; applied through undoable commands
 
 ## Phase Details
 
@@ -66,19 +67,19 @@ Decimal phases appear between their surrounding integers in numeric order.
   5. The Layers panel shows operation, colour, visibility, lock, and order per layer, object rows show their memberships, and an "Unassigned" group lists exactly the zero-membership shapes without being persisted.
 **Plans**: 5 plans
 **Wave 1**
-- [ ] 02-01-PLAN.md — publish v2 model on phase-1-v2-model, re-pin worktree, library-crate migration + compile gate (tracer)
+- [x] 02-01-PLAN.md — publish v2 model on phase-1-v2-model, re-pin worktree, library-crate migration + compile gate (tracer)
 
 **Wave 2** *(blocked on Wave 1 completion)*
-- [ ] 02-02-PLAN.md — engine/ui-egui/apps/MCP migration, engine membership/operation commands, preset catalogue
+- [x] 02-02-PLAN.md — engine/ui-egui/apps/MCP migration, engine membership/operation commands, preset catalogue
 
 **Wave 3** *(blocked on Wave 2 completion)*
-- [ ] 02-03-PLAN.md — read-only Layers tree, Pass N badges, Unassigned group, layer-colour canvas paint, inspector effective operation
+- [x] 02-03-PLAN.md — read-only Layers tree, Pass N badges, Unassigned group, layer-colour canvas paint, inspector effective operation
 
 **Wave 4** *(blocked on Wave 3 completion)*
-- [ ] 02-04-PLAN.md — operation popup/palette assignment, Send to Layer… additive assign/remove
+- [x] 02-04-PLAN.md — operation popup/palette assignment, Send to Layer… additive assign/remove
 
 **Wave 5** *(blocked on Wave 4 completion)*
-- [ ] 02-05-PLAN.md — drag-handle reorder with live Pass N, colour picker, visibility/lock/settings editing
+- [x] 02-05-PLAN.md — drag-handle reorder with live Pass N, colour picker, visibility/lock/settings editing
 
 **UI hint**: yes
 
@@ -139,6 +140,21 @@ Decimal phases appear between their surrounding integers in numeric order.
   3. Focus/Z height is configurable per operation and emitted per pass in the job output.
 **Plans**: TBD
 
+### Phase 5: Shape Compaction (Nesting)
+**Goal**: A user can compact selected shapes onto a sheet with an opt-in polygon nester that saves more material than the skyline packer, bounded in time, reproducible from a seed, and applied as an undoable set of rigid transforms that leaves operations and memberships untouched.
+**Mode:** mvp
+**Depends on**: Phase 2.1 (geometry and groups). Independent of Phases 3 and 4: it touches the layout crate and one new engine command, not the output pipeline.
+**Requirements**: NEST-01, NEST-02, NEST-03, NEST-04, NEST-05, NEST-06, NEST-07
+**Context**: `05-CONTEXT.md` (SVGnest is MIT, verified 2026-11-30; algorithm source and bundled third-party code are research items)
+**Success Criteria** (what must be TRUE):
+  1. With nesting off, the layout output is byte-identical to today's skyline output.
+  2. On a fixed fixture the polygon nester places the parts on no more sheet area than skyline does, with no overlap and the configured spacing between parts.
+  3. A part can sit inside a hole of another part when it fits, and the placement report says so.
+  4. The same input, seed and limits give the same placements; a time or generation cap always returns the best result so far.
+  5. Applying a nest is one undo step, moves shapes rigidly (rotation steps, translation), and leaves operations, memberships and geometry intact.
+  6. Desktop, CLI and MCP produce the same placements for the same job.
+**Plans**: TBD
+
 ## Next Milestone (Not in This Roadmap)
 
 The following requirements are deferred to a separate GSD milestone after this
@@ -151,8 +167,8 @@ document-organization product ships:
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 1 → 2 → 2.1 → 3 → 4
-(Phase 3 depends on the model from Phase 2.1; execution stays sequential.)
+Phases execute in numeric order: 1 → 2 → 2.1 → 3 → 4, with Phase 5 able to run alongside 3 and 4
+(Phase 3 depends on the model from Phase 2.1; Phase 5 needs only the geometry model, so it can start now.)
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
@@ -161,3 +177,4 @@ Phases execute in numeric order: 1 → 2 → 2.1 → 3 → 4
 | 2.1. Geometry/Operations Separation (INSERTED) | 3/3 | Complete    | 2026-11-25 |
 | 3. Per-Operation Laser Output | 0/3 | Planned | - |
 | 4. Job Planning and Laser Features | 0/TBD | Not started | - |
+| 5. Shape Compaction (Nesting) | 0/TBD | Context captured | - |

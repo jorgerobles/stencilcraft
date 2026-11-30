@@ -7,23 +7,23 @@
 
 ### Document Model
 
-- [ ] **MODEL-01**: Document stores shape geometry once, independently of operation layers.
-- [ ] **MODEL-02**: An operation layer carries an `Operation`, production settings, colour, visibility, lock, and order.
-- [ ] **MODEL-03**: A shape can belong to zero, one, or many operation layers; the same shape can take part in multiple ordered passes.
-- [ ] **MODEL-04**: Existing `.stencilcraft` v1 documents migrate without geometry or production-data loss.
-- [ ] **MODEL-05**: Shapes with no operation membership remain valid, are shown as "Unassigned", and are excluded from jobs by default.
-- [ ] **MODEL-06**: `Operation` covers at least Cut, Engrave, and Score end-to-end; the existing richer operation variants remain representable.
-- [ ] **MODEL-07**: Deleting an operation layer removes memberships, never shape geometry.
+- [x] **MODEL-01**: Document stores shape geometry once, independently of operation layers.
+- [x] **MODEL-02**: An operation layer carries an `Operation`, production settings, colour, visibility, lock, and order.
+- [x] **MODEL-03**: A shape can belong to zero, one, or many operation layers; the same shape can take part in multiple ordered passes.
+- [x] **MODEL-04**: Existing `.stencilcraft` v1 documents migrate without geometry or production-data loss.
+- [x] **MODEL-05**: Shapes with no operation membership remain valid, are shown as "Unassigned", and are excluded from jobs by default.
+- [x] **MODEL-06**: `Operation` covers at least Cut, Engrave, and Score end-to-end; the existing richer operation variants remain representable.
+- [x] **MODEL-07**: Deleting an operation layer removes memberships, never shape geometry.
 
 ### Layer and Assignment UI
 
-- [ ] **UI-01**: StencilCraft exposes a Layer/Operations menu and an add-layer flow that requires an operation.
-- [ ] **UI-02**: Creating a custom layer never silently defaults to `Cut`; the chosen operation is visible and editable.
-- [ ] **UI-03**: Users can add or remove one or many selected objects from a layer without moving their geometry.
-- [ ] **UI-04**: Users can reorder operation layers and see their production order.
-- [ ] **UI-05**: Users can edit layer colour, settings, visibility, and lock from the Layers panel.
-- [ ] **UI-06**: Object rows show their operation memberships; "Unassigned" is a derived group, not a persisted layer.
-- [ ] **UI-07**: Selecting a layer or object shows the effective operation and its source in the inspector.
+- [x] **UI-01**: StencilCraft exposes a Layer/Operations menu and an add-layer flow that requires an operation.
+- [x] **UI-02**: Creating a custom layer never silently defaults to `Cut`; the chosen operation is visible and editable.
+- [x] **UI-03**: Users can add or remove one or many selected objects from a layer without moving their geometry.
+- [x] **UI-04**: Users can reorder operation layers and see their production order.
+- [x] **UI-05**: Users can edit layer colour, settings, visibility, and lock from the Layers panel.
+- [x] **UI-06**: Object rows show their operation memberships; "Unassigned" is a derived group, not a persisted layer.
+- [x] **UI-07**: Selecting a layer or object shows the effective operation and its source in the inspector.
 
 ### Geometry and Operations Separation (Phase 2.1)
 
@@ -43,6 +43,16 @@
 - [ ] **OUT-03**: Desktop, CLI, and MCP produce byte-identical output for the same persisted job.
 - [ ] **OUT-04**: Reopening a job reproduces the same operation order and output bytes.
 - [ ] **OUT-05**: Unassigned shapes are absent from emitted jobs unless the user explicitly assigns them.
+
+### Shape Compaction (Phase 5)
+
+- [ ] **NEST-01**: An opt-in polygon nester places parts by no-fit-polygon placement with a configurable part spacing and a set of allowed rotations; parts never overlap.
+- [ ] **NEST-02**: Skyline nesting stays the default and its output is unchanged when the polygon nester is off.
+- [ ] **NEST-03**: A part can be placed inside a hole of another part when it fits (part-in-part).
+- [ ] **NEST-04**: The search is a seeded genetic algorithm bounded by time and generations; the same input, seed and limits give the same placements, and a cap returns the best result so far.
+- [ ] **NEST-05**: A nest is applied through registered commands as one undo step, identical from desktop, CLI and MCP.
+- [ ] **NEST-06**: Nesting only moves shapes rigidly; geometry, operations and memberships are untouched.
+- [ ] **NEST-07**: The UI offers a Nest action with its options and shows the sheet utilisation and any part that did not fit.
 
 ### Planning
 
@@ -72,11 +82,6 @@ Deferred to a separate GSD milestone after the document-organization product shi
 - **RASTER-02**: `joinPixel` and bidirectional raster parity are covered by golden images.
 - **RASTER-03**: Raster jobs use the same persisted operation model as vector jobs.
 
-### Nesting (M2)
-
-- **NEST-01**: Opt-in polygon packer with spacing, rotations, part-in-part, seeded GA, and bounded time.
-- **NEST-02**: Skyline nesting remains the default and unchanged.
-
 ### Tangential Knife (M3)
 
 - **KNIFE-01**: Tangent-orientation planner with lift/plunge and corner rules.
@@ -97,7 +102,7 @@ Deferred to a separate GSD milestone after the document-organization product shi
 | Writes into VectorCraft documents | StencilCraft consumes VectorCraft; it does not write back. |
 | General multi-firmware server | GRBL-class lasers first. |
 | Persisted "Unassigned" layer | It is a derived UI group, not a production layer; persisting it risks accidental export. |
-| Nesting, knife, and milling in this milestone | Parked as M2–M4; they must not distort the laser operation model. |
+| Knife and milling in this milestone | Parked as M3–M4; they must not distort the laser operation model. Nesting moved into Phase 5. |
 
 ## Traceability
 
@@ -105,20 +110,20 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| MODEL-01 | Phase 1 | Pending |
-| MODEL-02 | Phase 1 | Pending |
-| MODEL-03 | Phase 1 | Pending |
-| MODEL-04 | Phase 1 | Pending |
-| MODEL-05 | Phase 1 | Pending |
-| MODEL-06 | Phase 1 | Pending |
-| MODEL-07 | Phase 1 | Pending |
-| UI-01 | Phase 2 | Pending |
-| UI-02 | Phase 2 | Pending |
-| UI-03 | Phase 2 | Pending |
-| UI-04 | Phase 2 | Pending |
-| UI-05 | Phase 2 | Pending |
-| UI-06 | Phase 2 | Pending |
-| UI-07 | Phase 2 | Pending |
+| MODEL-01 | Phase 1 | Complete |
+| MODEL-02 | Phase 1 | Complete |
+| MODEL-03 | Phase 1 | Complete |
+| MODEL-04 | Phase 1 | Complete |
+| MODEL-05 | Phase 1 | Complete |
+| MODEL-06 | Phase 1 | Complete |
+| MODEL-07 | Phase 1 | Complete |
+| UI-01 | Phase 2 | Complete |
+| UI-02 | Phase 2 | Complete |
+| UI-03 | Phase 2 | Complete |
+| UI-04 | Phase 2 | Complete |
+| UI-05 | Phase 2 | Complete |
+| UI-06 | Phase 2 | Complete |
+| UI-07 | Phase 2 | Complete |
 | GEO-01 | Phase 2.1 | Complete |
 | GEO-02 | Phase 2.1 | Complete |
 | GEO-03 | Phase 2.1 | Complete |
@@ -135,12 +140,19 @@ Which phases cover which requirements. Updated during roadmap creation.
 | PLAN-01 | Phase 4 | Pending |
 | PLAN-02 | Phase 4 | Pending |
 | PLAN-03 | Phase 4 | Pending |
+| NEST-01 | Phase 5 | Pending |
+| NEST-02 | Phase 5 | Pending |
+| NEST-03 | Phase 5 | Pending |
+| NEST-04 | Phase 5 | Pending |
+| NEST-05 | Phase 5 | Pending |
+| NEST-06 | Phase 5 | Pending |
+| NEST-07 | Phase 5 | Pending |
 
 **Coverage:**
-- v1 requirements: 30 total
-- Mapped to phases: 30
+- v1 requirements: 37 total
+- Mapped to phases: 37
 - Unmapped: 0 ✓
 
 ---
 *Requirements defined: 2026-11-24*
-*Last updated: 2026-11-24 after narrowing the milestone to document organization*
+*Last updated: 2026-11-30: Phases 1-2.1 marked complete; nesting (NEST-01..07) pulled into Phase 5*

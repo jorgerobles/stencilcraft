@@ -9,7 +9,7 @@ last_activity: 2026-11-30
 last_activity_desc: Completed quick task 261130-uifid (Geometry/Operations/Profiles fidelity, executable Gherkin contract)
 state_head: 3e42d842202a49d30741b0d9223003ae2265c5fc
 progress:
-  total_phases: 5
+  total_phases: 6
   completed_phases: 3
   total_plans: 15
   completed_plans: 12
@@ -23,7 +23,7 @@ progress:
 See: .planning/PROJECT.md (updated 2026-11-24)
 
 **Core value:** A persisted laser document can express ordered operations per object/layer and produce per-operation output identically from desktop, CLI, and MCP.
-**Current focus:** Phase 02.1 — Geometry/Operations Separation
+**Current focus:** Phase 3 (Per-Operation Laser Output) is next in sequence; Phase 5 (Shape Compaction) has been opened in parallel and has its context captured.
 
 Note: the repo-root `ROADMAP.md` is StencilCraft's own product roadmap. This
 file's roadmap is `.planning/ROADMAP.md` (the current GSD milestone plan:
@@ -99,6 +99,10 @@ Recent decisions affecting current work:
 | 3 | Geometry/Operations/Profiles fidelity to the former UI; Gherkin runner executable (51 of 55 scenarios pass); Select similar; colour/link/lock rework | 2026-11-30 | `c425043`, `4d0598b` | complete (4 out-of-scope scenarios open; Make/kerf decisions pending) | [261130-uifid](./quick/261130-uifid-geometry-operations-profiles-fidelity/) |
 
 ## Deferred Items
+
+- LaserWeb-style operation types (sweep/hatch fill, inside/outside offset cut, raster): agreed approach is simple behaviour specs written from first principles and public docs, no reading of the AGPL source. Not started; follow Phase 3 and the kerf decision.
+- Kerf: stored per operation but only the document value is applied; decision pending (per operation recommended).
+- Make -> USB path walks `doc.layers`, not operations.
 
 Items acknowledged and deferred at milestone close, most recent first:
 
