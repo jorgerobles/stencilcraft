@@ -161,8 +161,9 @@ operation rows. A drop maps `Move { target, position }` to `OperationMove`:
 Linux) they are Object › Arrange › Send Backward / Bring Forward too: the
 operation selected in the Operations list wins; with no operation selected they
 arrange the selected shapes, and with no shape selected either they are left
-unconsumed. On macOS arrange is Cmd+[ / Cmd+], so the chords do not meet. Member rows are not draggable. Selection is cleared
-after a move because operation keys are indices.
+unconsumed. On macOS arrange is Cmd+[ / Cmd+], so the chords do not meet. Member rows are not draggable. Operation row keys are
+operation ids, so the selection follows the operation through a move; rows whose
+operation is deleted drop out of the selection.
 
 Acceptance: dragging (or the keyboard) changes pass order; members follow their
 operation.

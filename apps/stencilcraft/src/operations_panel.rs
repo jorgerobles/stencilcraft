@@ -48,6 +48,7 @@ impl StencilApp {
     pub fn operations_panel(&mut self, ui: &mut egui::Ui) {
         let list_id = ui.make_persistent_id("operations-list");
         let hits = OpHits::default();
+        self.prune_operation_selection();
         let (op_rows, visuals) = self.operation_row_model();
         let mut pass = OpPass {
             events: Vec::new(),
@@ -146,21 +147,21 @@ impl StencilApp {
         for ev in events {
             match ev {
                 CollectionEvent::Open(change) => {
-                    if let OpKey::Op(index) = change.key
-                        && let Some(op) = self.engine.doc.operations.get(index)
+                    if let OpKey::Op(id) = change.key
+                        && self.operation_index(id).is_some()
                     {
                         if change.open {
-                            self.open_ops.insert(op.id);
+                            self.open_ops.insert(id);
                         } else {
-                            self.open_ops.remove(&op.id);
+                            self.open_ops.remove(&id);
                         }
                     }
                 }
-                CollectionEvent::Activate(OpKey::Op(index)) => {
+                CollectionEvent::Activate(OpKey::Op(id)) => {
                     // Double-click highlights the operation's members without
                     // selecting them; a second double-click clears it. Never panics
                     // when a locked/empty operation has no members.
-                    if let Some(op_id) = self.engine.doc.operations.get(index).map(|op| op.id) {
+                    if let Some(op_id) = self.operation_index(id).map(|_| id) {
                         let target = Highlight::Operation(op_id);
                         self.operation_highlight = if self.operation_highlight == Some(target) {
                             None
@@ -182,10 +183,7 @@ impl StencilApp {
                 CollectionEvent::Dropped {
                     at, op, payload, ..
                 } => {
-                    let Some(OpKey::Op(index)) = at.key().copied() else {
-                        continue;
-                    };
-                    let Some(target) = self.engine.doc.operations.get(index).map(|op| op.id) else {
+                    let Some(OpKey::Op(target)) = at.key().copied() else {
                         continue;
                     };
                     if let Some(ShapesDrag(ids)) = payload.get::<ShapesDrag>() {
@@ -197,10 +195,10 @@ impl StencilApp {
                 CollectionEvent::Toggle(
                     EditEvent::Commit { after, .. } | EditEvent::Set { after, .. },
                 ) => {
-                    let OpKey::Op(index) = after.key else {
+                    let OpKey::Op(op_id) = after.key else {
                         continue;
                     };
-                    if let Some(op) = self.engine.doc.operations.get(index) {
+                    if let Some(op) = self.engine.doc.operations.iter().find(|op| op.id == op_id) {
                         if after.column == EYE_COLUMN {
                             self.run_command(Command::Document(
                                 DocumentCommand::OperationSetVisible {
@@ -292,8 +290,8 @@ impl StencilApp {
         if let Some(id) = hits.delete_click.take() {
             self.run_command(Command::Document(DocumentCommand::OperationDelete { id }));
         }
-        if let Some((index, anchor)) = hits.rename_f2.take()
-            && let Some(op) = self.engine.doc.operations.get(index)
+        if let Some((id, anchor)) = hits.rename_f2.take()
+            && let Some(op) = self.engine.doc.operations.iter().find(|op| op.id == id)
         {
             self.op_rename_text = op.name.clone();
             self.op_rename = Some((op.id, anchor));
@@ -319,10 +317,13 @@ impl StencilApp {
     /// the selected operation wins, and the arrange shortcut leaves the keys unconsumed
     /// then (`arrange_owns_bracket_keys`).
     fn move_selected_operation(&mut self, ui: &egui::Ui) {
-        if let Some(OpKey::Op(index)) = self.op_selection.lead {
+        if let Some(OpKey::Op(id)) = self.op_selection.lead {
             let up = ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::OpenBracket));
             let down =
                 ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::CloseBracket));
+            let Some(index) = self.operation_index(id) else {
+                return;
+            };
             let to = if up {
                 index.checked_sub(1)
             } else if down {
@@ -335,7 +336,6 @@ impl StencilApp {
                     from: index,
                     to,
                 }));
-                self.op_selection = Selection::default();
             }
         }
     }
@@ -349,7 +349,7 @@ impl StencilApp {
         let mut op_rows: Vec<OpRowInfo> = Vec::with_capacity(op_count);
         let mut visuals: Vec<(OpKey, RowVisual)> = Vec::with_capacity(op_count);
         for (index, op) in doc.operations.iter().enumerate() {
-            let key = OpKey::Op(index);
+            let key = OpKey::Op(op.id);
             let open = self.open_ops.contains(&op.id);
             op_rows.push(OpRowInfo {
                 key,
@@ -474,14 +474,16 @@ impl StencilApp {
         events.extend(out.events);
         // Right-click row menu keeps the old action set.
         let menu_key = out.menu.as_ref().map(|request| request.key);
-        if let Some(OpKey::Op(index)) = menu_key {
+        if let Some(OpKey::Op(id)) = menu_key
+            && let Some(index) = self.operation_index(id)
+        {
             self.operation_context_menu(ui, index, &out.response, list.hits);
         }
         // F2 renames the selected operation, as the Rename menu item does.
         let f2 = ui.memory(|memory| memory.focused().is_none())
             && ui.input(|input| input.key_pressed(egui::Key::F2));
-        if f2 && let Some(OpKey::Op(index)) = selection.items.first().copied() {
-            *list.hits.rename_f2.borrow_mut() = Some((index, out.response.clone()));
+        if f2 && let Some(OpKey::Op(id)) = selection.items.first().copied() {
+            *list.hits.rename_f2.borrow_mut() = Some((id, out.response.clone()));
         }
     }
 
@@ -532,9 +534,10 @@ impl StencilApp {
     fn operation_toggle_state(&self, key: &OpKey) -> (bool, bool, String) {
         let doc = &self.engine.doc;
         match *key {
-            OpKey::Op(index) => doc
+            OpKey::Op(id) => doc
                 .operations
-                .get(index)
+                .iter()
+                .find(|op| op.id == id)
                 .map(|op| {
                     let profile = crate::operations::operation_profile(
                         op,
@@ -584,8 +587,8 @@ impl StencilApp {
                 .always_visible(),
             );
         }
-        if let OpKey::Op(index) = *key
-            && let Some(op) = doc.operations.get(index)
+        if let OpKey::Op(id) = *key
+            && let Some(op) = doc.operations.iter().find(|op| op.id == id)
             && !op.members.is_empty()
         {
             row = row.group(self.open_ops.contains(&op.id));
@@ -616,8 +619,8 @@ impl StencilApp {
     ) -> ListRow<'a> {
         let doc = &self.engine.doc;
         // Colour swatch: opens the colour picker for this operation.
-        if let (Some(col), OpKey::Op(index)) = (v.swatch, *key)
-            && let Some(op) = doc.operations.get(index)
+        if let (Some(col), OpKey::Op(op_id)) = (v.swatch, *key)
+            && let Some(op) = doc.operations.iter().find(|op| op.id == op_id)
         {
             let hit = &hits.swatch_click;
             let name = op.name.clone();
@@ -633,8 +636,8 @@ impl StencilApp {
         }
         // Settings gear, delete and the actions menu, as in
         // the former UI.
-        if let OpKey::Op(index) = *key
-            && let Some(op) = doc.operations.get(index)
+        if let OpKey::Op(op_id) = *key
+            && let Some(op) = doc.operations.iter().find(|op| op.id == op_id)
         {
             let id = op.id;
             let settings_hit = &hits.settings_click;
@@ -711,7 +714,7 @@ enum OpAct {
 #[derive(Default)]
 struct OpHits {
     swatch_click: std::cell::RefCell<Option<(u64, egui::Response)>>,
-    rename_f2: std::cell::RefCell<Option<(usize, egui::Response)>>,
+    rename_f2: std::cell::RefCell<Option<(u64, egui::Response)>>,
     rename_click: std::cell::RefCell<Option<(u64, egui::Response)>>,
     settings_click: std::cell::RefCell<Option<(u64, egui::Response)>>,
     delete_click: std::cell::RefCell<Option<u64>>,
@@ -808,5 +811,63 @@ mod tests {
             assert!(app.profile_color_popup.is_none());
             assert!(matches!(app.color_popup, Some((open, _)) if open == id));
         });
+    }
+
+    fn app_with_operations() -> StencilApp {
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 5.0,
+            height: 5.0,
+        });
+        app.run_command(Command::Document(DocumentCommand::OperationCreate {
+            name: "Score".to_string(),
+            kind: stencilcraft_doc::OperationKind::Score,
+            settings: Default::default(),
+            color: None,
+            icon: None,
+            members: vec![1],
+        }));
+        app
+    }
+
+    fn select_operation(app: &mut StencilApp, index: usize) -> u64 {
+        let id = app.engine.doc.operations[index].id;
+        app.op_selection = crate::ui_e2e::one_selection(OpKey::Op(id));
+        id
+    }
+
+    #[test]
+    fn a_selected_operation_stays_selected_when_the_row_menu_moves_it() {
+        let mut app = app_with_operations();
+        assert!(app.engine.doc.operations.len() >= 2);
+        let first = select_operation(&mut app, 0);
+        let second = app.engine.doc.operations[1].id;
+
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx).unwrap();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let anchor = ui.label("row");
+            app.apply_row_action(first, 0, OpAct::Down, anchor);
+        });
+        output.textures_delta.clear();
+
+        assert_eq!(app.engine.doc.operations[1].id, first);
+        assert_eq!(app.engine.doc.operations[0].id, second);
+        assert_eq!(app.current_operation_id(), Some(first));
+        assert_eq!(app.selected_operation_ids(), vec![first]);
+    }
+
+    #[test]
+    fn selected_operation_rows_are_dropped_when_their_operation_disappears() {
+        let mut app = app_with_operations();
+        let id = select_operation(&mut app, 0);
+
+        app.run_command(Command::Document(DocumentCommand::OperationDelete { id }));
+
+        assert!(app.op_selection.items.is_empty());
+        assert_eq!(app.op_selection.lead, None);
+        assert_eq!(app.current_operation_id(), None);
     }
 }

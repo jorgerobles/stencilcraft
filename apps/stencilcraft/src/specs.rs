@@ -682,7 +682,15 @@ fn step(w: &mut World, text: &str) -> Result<(), String> {
         if index >= w.state().engine.doc.operations.len() {
             return Err(format!("there is no operation {n}"));
         }
-        w.state_mut().op_selection = crate::ui_e2e::one_selection(OpKey::Op(index));
+        let id = w
+            .state()
+            .engine
+            .doc
+            .operations
+            .get(index)
+            .map(|op| op.id)
+            .ok_or_else(|| format!("there is no operation {n}"))?;
+        w.state_mut().op_selection = crate::ui_e2e::one_selection(OpKey::Op(id));
         w.run();
         return Ok(());
     }

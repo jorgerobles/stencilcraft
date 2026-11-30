@@ -18,10 +18,11 @@ pub enum GeoKey {
     Unassigned,
 }
 
-/// Stable key for one row of the operations panel (index into `Document::operations`).
+/// Stable key for one row of the operations panel: an operation by its id, so a key keeps
+/// naming the same operation when others are added, moved or deleted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OpKey {
-    Op(usize),
+    Op(u64),
     Member { op: u64, shape: u64 },
 }
 
@@ -70,15 +71,20 @@ impl craft_behavior::DisplayOrder<OpKey> for OpSource<'_> {
 impl craft_behavior::ItemSource<OpKey> for OpSource<'_> {
     fn toggled(&self, at: usize, column: &craft_behavior::ColumnKey) -> bool {
         match self.rows[at].key {
-            OpKey::Op(index) => self.doc.operations.get(index).is_some_and(|op| {
-                if *column == EYE_COLUMN {
-                    op.visible
-                } else if *column == LINK_COLUMN {
-                    self.rows[at].linked
-                } else {
-                    false
-                }
-            }),
+            OpKey::Op(id) => self
+                .doc
+                .operations
+                .iter()
+                .find(|op| op.id == id)
+                .is_some_and(|op| {
+                    if *column == EYE_COLUMN {
+                        op.visible
+                    } else if *column == LINK_COLUMN {
+                        self.rows[at].linked
+                    } else {
+                        false
+                    }
+                }),
             OpKey::Member { .. } => false,
         }
     }

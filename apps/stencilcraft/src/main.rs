@@ -2487,8 +2487,10 @@ impl StencilApp {
             Ok(_effect) => {
                 self.status = "done".to_string();
                 if is_document {
-                    // A document mutation invalidates a highlighted operation.
+                    // A document mutation invalidates a highlighted operation, and
+                    // selected operation rows whose operation it removed.
                     self.operation_highlight = None;
+                    self.prune_operation_selection();
                 }
             }
             Err(e) => self.status = e.to_string(),
@@ -8581,7 +8583,8 @@ mod tests {
             });
         }
         app.set_selection([1]);
-        app.op_selection = crate::ui_e2e::one_selection(crate::rows::OpKey::Op(0));
+        let op = app.engine.doc.operations.first().map_or(0, |op| op.id);
+        app.op_selection = crate::ui_e2e::one_selection(crate::rows::OpKey::Op(op));
         assert!(
             ctrl_bracket_survives_the_shortcuts(&mut app),
             "the operation reorder gets the chord"

@@ -69,11 +69,37 @@ impl StencilApp {
         self.op_selection
             .items
             .iter()
-            .filter_map(|key| match key {
-                OpKey::Op(index) => self.engine.doc.operations.get(*index).map(|op| op.id),
-                OpKey::Member { op, .. } => Some(*op),
+            .map(|key| match key {
+                OpKey::Op(id) => *id,
+                OpKey::Member { op, .. } => *op,
             })
+            .filter(|id| self.operation_index(*id).is_some())
             .collect()
+    }
+
+    /// Where operation `id` sits in the pass order.
+    pub(crate) fn operation_index(&self, id: u64) -> Option<usize> {
+        self.engine.doc.operations.iter().position(|op| op.id == id)
+    }
+
+    /// Drop selected operation rows whose operation (or member) no longer exists.
+    pub(crate) fn prune_operation_selection(&mut self) {
+        let doc = &self.engine.doc;
+        let exists = |key: &OpKey| match *key {
+            OpKey::Op(id) => doc.operations.iter().any(|op| op.id == id),
+            OpKey::Member { op, shape } => doc
+                .operations
+                .iter()
+                .any(|entry| entry.id == op && entry.members.contains(&shape)),
+        };
+        let selection = &mut self.op_selection;
+        selection.items.retain(exists);
+        if selection.lead.as_ref().is_some_and(|key| !exists(key)) {
+            selection.lead = selection.items.last().copied();
+        }
+        if selection.anchor.as_ref().is_some_and(|key| !exists(key)) {
+            selection.anchor = selection.items.first().copied();
+        }
     }
 
     /// The operation under the operations selection.
@@ -82,10 +108,11 @@ impl StencilApp {
             .op_selection
             .lead
             .or_else(|| self.op_selection.items.first().copied())?;
-        match key {
-            OpKey::Op(index) => self.engine.doc.operations.get(index).map(|op| op.id),
-            OpKey::Member { op, .. } => Some(op),
-        }
+        let id = match key {
+            OpKey::Op(id) => id,
+            OpKey::Member { op, .. } => op,
+        };
+        self.operation_index(id).map(|_| id)
     }
 
     /// Add `ids` to operation `id`; the command skips ids already present.
