@@ -16,6 +16,20 @@ use eframe::egui;
 use stencilcraft_engine::Command;
 use stencilcraft_engine::document::DocumentCommand;
 
+/// What one Geometry pass shares between drawing the tree and dispatching
+/// after it: the rows, the selection, the collected list events and the
+/// footer and tag clicks.
+struct GeoPass {
+    events: Vec<CollectionEvent<GeoKey, RowEvent>>,
+    tag_click: std::cell::RefCell<Option<(u64, TagTarget, egui::Response)>>,
+    make_group: bool,
+    ungroup: bool,
+    assign: bool,
+    selection: Selection<GeoKey>,
+    row_infos: Vec<GeoRowInfo>,
+    visuals: Vec<(GeoKey, RowVisual)>,
+}
+
 impl StencilApp {
     /// Make the Geometry tree follow the shape selection made elsewhere (the canvas):
     /// select those shapes' rows and open the groups that hold them.
@@ -61,19 +75,59 @@ impl StencilApp {
     /// (shift/marquee deep-)selects, group/ungroup dispatch GroupCreate /
     /// GroupUngroup after the UI pass (D-08).
     pub fn geometry_panel(&mut self, ui: &mut egui::Ui) {
-        use stencilcraft_ui_egui::layers::{self, GeoRow};
-
         self.sync_geometry_with_selection();
-        let mut events: Vec<CollectionEvent<GeoKey, RowEvent>> = Vec::new();
-        // Tag "…" click: the shape row whose operation tags overflow.
-        let tag_click: std::cell::RefCell<Option<(u64, TagTarget, egui::Response)>> =
-            std::cell::RefCell::new(None);
-        let mut make_group = false;
-        let mut ungroup = false;
-        let mut assign = false;
-
         // Snapshot the document into plain rows first: the UI pass never touches
         // self.engine.doc, and commands dispatch only after show() returns.
+        let (row_infos, visuals, entered_parent) = self.geometry_row_model();
+        let mut pass = GeoPass {
+            events: Vec::new(),
+            // Tag "…" click: the shape row whose operation tags overflow.
+            tag_click: std::cell::RefCell::new(None),
+            make_group: false,
+            ungroup: false,
+            assign: false,
+            selection: std::mem::take(&mut self.geo_selection),
+            row_infos,
+            visuals,
+        };
+
+        self.geometry_tree(ui, &mut pass);
+
+        let GeoPass {
+            events,
+            tag_click,
+            make_group,
+            ungroup,
+            assign,
+            selection,
+            ..
+        } = pass;
+        self.geo_selection = selection;
+
+        if assign {
+            self.assign_dialog = true;
+        }
+
+        self.follow_geometry_selection();
+        self.apply_geometry_events(events, entered_parent);
+
+        if make_group {
+            self.group_geometry_selection();
+        }
+        if ungroup {
+            self.ungroup_geometry_selection();
+        }
+        if let Some((shape, target, anchor)) = tag_click.into_inner() {
+            self.tag_popup = Some((shape, target, anchor));
+            self.tag_popup_open = true;
+        }
+    }
+
+    /// Plain row data for the current tree: the list rows, how each is drawn,
+    /// and the group the up row returns to.
+    fn geometry_row_model(&self) -> (Vec<GeoRowInfo>, Vec<(GeoKey, RowVisual)>, Option<u64>) {
+        use stencilcraft_ui_egui::layers::{self, GeoRow};
+
         let (geo_rows, entered_parent) = {
             let doc = &self.engine.doc;
             let rows = layers::build_geometry_rows(doc, &self.open_geo_groups, self.entered_group);
@@ -156,9 +210,16 @@ impl StencilApp {
                 }
             }
         }
-        let mut selection = std::mem::take(&mut self.geo_selection);
-        let selected_keys: Vec<GeoKey> = selection.items.clone();
-        let source = GeoSource { rows: &row_infos };
+        (row_infos, visuals, entered_parent)
+    }
+
+    /// Draw the panel: the tree and its footer buttons. Records the clicks and
+    /// list events in `pass`; nothing is dispatched here.
+    fn geometry_tree(&self, ui: &mut egui::Ui, pass: &mut GeoPass) {
+        let selected_keys: Vec<GeoKey> = pass.selection.items.clone();
+        let source = GeoSource {
+            rows: &pass.row_infos,
+        };
 
         Panel::new("Geometry")
             .footer(|ui, _| {
@@ -169,7 +230,7 @@ impl StencilApp {
                         .response
                         .clicked()
                     {
-                        assign = true;
+                        pass.assign = true;
                     }
                     if IconButton::new(IconId::new("plus"))
                         .label("Group selection")
@@ -178,7 +239,7 @@ impl StencilApp {
                         .response
                         .clicked()
                     {
-                        make_group = true;
+                        pass.make_group = true;
                     }
                     if IconButton::new(IconId::new("trash"))
                         .label("Ungroup selected")
@@ -187,7 +248,7 @@ impl StencilApp {
                         .response
                         .clicked()
                     {
-                        ungroup = true;
+                        pass.ungroup = true;
                     }
                 });
             })
@@ -211,17 +272,21 @@ impl StencilApp {
                                 (!ids.is_empty()).then_some(ShapesDrag(ids))
                             })
                             .natural_height(true)
-                            .selection(Bind::bound(&mut selection))
+                            .selection(Bind::bound(&mut pass.selection))
                             .show_items(ui, &source, &mut |key, icx| {
                                 let row_key = *key;
-                                let visual =
-                                    visuals.iter().find(|(k, _)| *k == row_key).map(|(_, v)| v);
+                                let visual = pass
+                                    .visuals
+                                    .iter()
+                                    .find(|(k, _)| *k == row_key)
+                                    .map(|(_, v)| v);
                                 let mut row = ListRow::new(
                                     visual.map(|v| v.label.clone()).unwrap_or_default(),
                                 )
                                 .cells(icx.cells());
                                 // Depth and disclosure are the host's to declare.
-                                if let Some(info) = row_infos.iter().find(|r| r.key == row_key) {
+                                if let Some(info) = pass.row_infos.iter().find(|r| r.key == row_key)
+                                {
                                     row = row.depth(info.depth);
                                     if info.has_children {
                                         row = row.group(info.open);
@@ -236,58 +301,12 @@ impl StencilApp {
                                     }
                                     // Contextual operation pills on a shape row.
                                     if let GeoKey::Shape(id) = row_key {
-                                        let label = v.label.clone();
-                                        let tags = layers::operation_tags(doc, id);
-                                        for op in tags
-                                            .iter()
-                                            .filter_map(|i| doc.operations.get(*i))
-                                            .take(3)
-                                        {
-                                            let hit = &tag_click;
-                                            let name = op.name.clone();
-                                            let op_id = op.id;
-                                            // A compact chip in the operation's colour; the ink
-                                            // (white or black) is picked for contrast.
-                                            // The colour the canvas paints this operation in, which
-                                            // is also its swatch in the Operations panel.
-                                            let tint = craft_theme::Rgba::from(Srgba::from(
-                                                self.operation_colour(op),
-                                            ));
-                                            // Paints just the name; the full phrase stays the
-                                            // accessible name.
-                                            row = row.trailing_field(
-                                                Button::new(format!("Operation {name} on {label}"))
-                                                    .painted(name.clone())
-                                                    .size(ControlSize::Sm)
-                                                    .tint(tint),
-                                                move |out| {
-                                                    if out.response.clicked() {
-                                                        *hit.borrow_mut() = Some((
-                                                            id,
-                                                            TagTarget::Operation(op_id),
-                                                            out.response,
-                                                        ));
-                                                    }
-                                                },
-                                            );
-                                        }
-                                        if tags.len() > 3 {
-                                            let hit = &tag_click;
-                                            row = row.trailing_field(
-                                                IconButton::new(IconId::new("more"))
-                                                    .label(format!("More operations for {label}"))
-                                                    .size(ControlSize::Sm),
-                                                move |out| {
-                                                    if out.response.clicked() {
-                                                        *hit.borrow_mut() = Some((
-                                                            id,
-                                                            TagTarget::Overflow,
-                                                            out.response,
-                                                        ));
-                                                    }
-                                                },
-                                            );
-                                        }
+                                        row = self.with_operation_tags(
+                                            row,
+                                            id,
+                                            &v.label,
+                                            &pass.tag_click,
+                                        );
                                     }
                                     if v.dimmed {
                                         row = row.ink(RowInk::Dimmed);
@@ -295,17 +314,65 @@ impl StencilApp {
                                 }
                                 row
                             });
-                        events.extend(out.events);
+                        pass.events.extend(out.events);
                     });
             });
+    }
 
-        self.geo_selection = selection;
+    /// Add the operation pills (up to three, then an overflow button) to a shape
+    /// row; their clicks are recorded in `tag_click`.
+    fn with_operation_tags<'a>(
+        &self,
+        mut row: ListRow<'a>,
+        id: u64,
+        label: &str,
+        tag_click: &'a std::cell::RefCell<Option<(u64, TagTarget, egui::Response)>>,
+    ) -> ListRow<'a> {
+        use stencilcraft_ui_egui::layers;
 
-        if assign {
-            self.assign_dialog = true;
+        let doc = &self.engine.doc;
+        let tags = layers::operation_tags(doc, id);
+        for op in tags.iter().filter_map(|i| doc.operations.get(*i)).take(3) {
+            let hit = tag_click;
+            let name = op.name.clone();
+            let op_id = op.id;
+            // A compact chip in the operation's colour; the ink
+            // (white or black) is picked for contrast.
+            // The colour the canvas paints this operation in, which
+            // is also its swatch in the Operations panel.
+            let tint = craft_theme::Rgba::from(Srgba::from(self.operation_colour(op)));
+            // Paints just the name; the full phrase stays the
+            // accessible name.
+            row = row.trailing_field(
+                Button::new(format!("Operation {name} on {label}"))
+                    .painted(name.clone())
+                    .size(ControlSize::Sm)
+                    .tint(tint),
+                move |out| {
+                    if out.response.clicked() {
+                        *hit.borrow_mut() = Some((id, TagTarget::Operation(op_id), out.response));
+                    }
+                },
+            );
         }
+        if tags.len() > 3 {
+            let hit = tag_click;
+            row = row.trailing_field(
+                IconButton::new(IconId::new("more"))
+                    .label(format!("More operations for {label}"))
+                    .size(ControlSize::Sm),
+                move |out| {
+                    if out.response.clicked() {
+                        *hit.borrow_mut() = Some((id, TagTarget::Overflow, out.response));
+                    }
+                },
+            );
+        }
+        row
+    }
 
-        // Deep-select: a selected group stands for every shape it holds.
+    /// Deep-select: a selected group stands for every shape it holds.
+    fn follow_geometry_selection(&mut self) {
         let shapes = {
             let doc = &self.engine.doc;
             shapes_of_geo_selection(doc, &self.geo_selection.items)
@@ -315,6 +382,15 @@ impl StencilApp {
         }
         // The tree itself made (or left) this selection: nothing to follow.
         self.geo_synced = self.selected_shapes.clone();
+    }
+
+    /// Apply the list's open/close and double-click events to the tree state.
+    fn apply_geometry_events(
+        &mut self,
+        events: Vec<CollectionEvent<GeoKey, RowEvent>>,
+        entered_parent: Option<u64>,
+    ) {
+        use stencilcraft_ui_egui::layers;
 
         for ev in events {
             match ev {
@@ -346,40 +422,37 @@ impl StencilApp {
                 _ => {}
             }
         }
+    }
 
-        if make_group {
-            let doc = &self.engine.doc;
-            let mut ids = Vec::new();
-            let mut groups = Vec::new();
-            for key in &self.geo_selection.items {
-                match key {
-                    GeoKey::Shape(id) => ids.push(*id),
-                    GeoKey::Group(id) => groups.push(*id),
-                    GeoKey::Up | GeoKey::Unassigned => {}
-                }
-            }
-            let _ = doc;
-            if ids.len() + groups.len() >= 2 {
-                let name = format!("Group {}", self.engine.doc.groups.len() + 1);
-                self.run_command(Command::Document(DocumentCommand::GroupCreate {
-                    ids,
-                    groups,
-                    name,
-                }));
-            } else {
-                self.status = "select two or more shapes or groups to group".to_string();
+    /// Group the selected shapes and groups (needs at least two).
+    fn group_geometry_selection(&mut self) {
+        let mut ids = Vec::new();
+        let mut groups = Vec::new();
+        for key in &self.geo_selection.items {
+            match key {
+                GeoKey::Shape(id) => ids.push(*id),
+                GeoKey::Group(id) => groups.push(*id),
+                GeoKey::Up | GeoKey::Unassigned => {}
             }
         }
-        if ungroup {
-            for key in self.geo_selection.items.clone() {
-                if let GeoKey::Group(id) = key {
-                    self.run_command(Command::Document(DocumentCommand::GroupUngroup { id }));
-                }
-            }
+        if ids.len() + groups.len() >= 2 {
+            let name = format!("Group {}", self.engine.doc.groups.len() + 1);
+            self.run_command(Command::Document(DocumentCommand::GroupCreate {
+                ids,
+                groups,
+                name,
+            }));
+        } else {
+            self.status = "select two or more shapes or groups to group".to_string();
         }
-        if let Some((shape, target, anchor)) = tag_click.into_inner() {
-            self.tag_popup = Some((shape, target, anchor));
-            self.tag_popup_open = true;
+    }
+
+    /// Ungroup every selected group.
+    fn ungroup_geometry_selection(&mut self) {
+        for key in self.geo_selection.items.clone() {
+            if let GeoKey::Group(id) = key {
+                self.run_command(Command::Document(DocumentCommand::GroupUngroup { id }));
+            }
         }
     }
 }
