@@ -308,7 +308,16 @@ impl StencilApp {
         }
     }
 
-    /// Ctrl+[ and Ctrl+] move the selected operation up or down the pass order.
+    /// Whether an operation (not a member row) is the lead of the Operations selection,
+    /// which is what Ctrl+[ and Ctrl+] reorder.
+    pub(crate) fn operation_reorder_selected(&self) -> bool {
+        matches!(self.op_selection.lead, Some(OpKey::Op(_)))
+    }
+
+    /// Ctrl+[ and Ctrl+] move the selected operation up or down the pass order. On
+    /// platforms whose command key is Ctrl these are also Bring Forward and Send Backward;
+    /// the selected operation wins, and the arrange shortcut leaves the keys unconsumed
+    /// then (`arrange_owns_bracket_keys`).
     fn move_selected_operation(&mut self, ui: &egui::Ui) {
         if let Some(OpKey::Op(index)) = self.op_selection.lead {
             let up = ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::OpenBracket));

@@ -3712,6 +3712,15 @@ impl StencilApp {
         ) && !self.path_selection.anchors.is_empty()
     }
 
+    /// Whether Cmd/Ctrl+] and Cmd/Ctrl+[ arrange the selected shapes (Bring Forward, Send
+    /// Backward). Where the platform's command key is Ctrl, the same chord reorders the
+    /// operation selected in the Operations list, and that reorder wins; arrange also
+    /// leaves the chord alone when no shape is selected, so nothing swallows it.
+    fn arrange_owns_bracket_keys(&self, ctx: &egui::Context) -> bool {
+        let operation_wins = !ctx.os().is_mac() && self.operation_reorder_selected();
+        !operation_wins && !self.selected_shapes.is_empty()
+    }
+
     pub fn handle_keyboard_shortcuts(&mut self, ctx: &egui::Context) {
         stencilcraft_ui_egui::set_length_unit(self.prefs.length_unit);
         self.snap_suspended = ctx.input(|input| input.modifiers.command);
@@ -3872,15 +3881,19 @@ impl StencilApp {
             self.handle_menu_action(TopMenuAction::Arrange(
                 stencilcraft_engine::document::ArrangeOrder::Back,
             ));
-        } else if ctx.input_mut(|input| {
-            consume_exact(input, egui::Modifiers::COMMAND, egui::Key::CloseBracket)
-        }) {
+        } else if self.arrange_owns_bracket_keys(ctx)
+            && ctx.input_mut(|input| {
+                consume_exact(input, egui::Modifiers::COMMAND, egui::Key::CloseBracket)
+            })
+        {
             self.handle_menu_action(TopMenuAction::Arrange(
                 stencilcraft_engine::document::ArrangeOrder::Forward,
             ));
-        } else if ctx.input_mut(|input| {
-            consume_exact(input, egui::Modifiers::COMMAND, egui::Key::OpenBracket)
-        }) {
+        } else if self.arrange_owns_bracket_keys(ctx)
+            && ctx.input_mut(|input| {
+                consume_exact(input, egui::Modifiers::COMMAND, egui::Key::OpenBracket)
+            })
+        {
             self.handle_menu_action(TopMenuAction::Arrange(
                 stencilcraft_engine::document::ArrangeOrder::Backward,
             ));
@@ -8512,6 +8525,75 @@ mod tests {
             "{original:?} {copy:?}"
         );
         assert!((copy.y0 - original.y0).abs() < 1e-6);
+    }
+
+    /// Whether a Ctrl+] key event is still unconsumed after the global shortcuts ran, on a
+    /// platform whose command key is Ctrl.
+    fn ctrl_bracket_survives_the_shortcuts(app: &mut StencilApp) -> bool {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx).unwrap();
+        ctx.set_os(egui::os::OperatingSystem::Windows);
+        let mut left = false;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::CloseBracket,
+                    physical_key: Some(egui::Key::CloseBracket),
+                    pressed: true,
+                    repeat: false,
+                    // What egui reports for Ctrl on Windows and Linux.
+                    modifiers: egui::Modifiers {
+                        ctrl: true,
+                        command: true,
+                        ..Default::default()
+                    },
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                app.handle_keyboard_shortcuts(ui.ctx());
+                left = ui.ctx().input(|input| {
+                    input.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::Key {
+                                key: egui::Key::CloseBracket,
+                                ..
+                            }
+                        )
+                    })
+                });
+            },
+        );
+        output.textures_delta.clear();
+        left
+    }
+
+    #[test]
+    fn ctrl_bracket_goes_to_the_selected_operation_before_shape_arrange() {
+        let mut app = StencilApp::new(None);
+        for x in [0.0, 30.0] {
+            app.run_command(Command::ShapeAddRect {
+                x,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            });
+        }
+        app.set_selection([1]);
+        app.op_selection = crate::ui_e2e::one_selection(crate::rows::OpKey::Op(0));
+        assert!(
+            ctrl_bracket_survives_the_shortcuts(&mut app),
+            "the operation reorder gets the chord"
+        );
+
+        // With no operation selected, the shape arrange takes it.
+        app.op_selection = Selection::default();
+        assert!(!ctrl_bracket_survives_the_shortcuts(&mut app));
+
+        // With nothing to arrange the chord is left alone.
+        app.set_selection([]);
+        assert!(ctrl_bracket_survives_the_shortcuts(&mut app));
     }
 
     #[test]

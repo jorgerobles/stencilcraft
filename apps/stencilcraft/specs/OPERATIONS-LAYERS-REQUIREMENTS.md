@@ -157,7 +157,11 @@ old modal settings dialog is gone.
 `List::reorder(Reorder::new(Axis::Vertical))` with `can_drag` limited to
 operation rows. A drop maps `Move { target, position }` to `OperationMove`:
 `to = target + (After ? 1 : 0)`, then `to -= 1` when `from < to`. `Ctrl+[` and
-`Ctrl+]` use the same path. Member rows are not draggable. Selection is cleared
+`Ctrl+]` use the same path. Where Ctrl is also the command key (Windows and
+Linux) they are Object › Arrange › Send Backward / Bring Forward too: the
+operation selected in the Operations list wins; with no operation selected they
+arrange the selected shapes, and with no shape selected either they are left
+unconsumed. On macOS arrange is Cmd+[ / Cmd+], so the chords do not meet. Member rows are not draggable. Selection is cleared
 after a move because operation keys are indices.
 
 Acceptance: dragging (or the keyboard) changes pass order; members follow their
