@@ -6,7 +6,7 @@ real `egui` widgets with `egui_kittest`; assertions check both the visible
 accessibility tree and the engine document.
 
 The runner lives in [`../src/specs.rs`](../src/specs.rs) and reuses the harness in
-`mod ui_e2e` (`../src/main.rs`). It adds no dependencies and runs under
+`mod ui_e2e` (`../src/ui_e2e.rs`). It adds no dependencies and runs under
 `cargo test`.
 
 ## Running
