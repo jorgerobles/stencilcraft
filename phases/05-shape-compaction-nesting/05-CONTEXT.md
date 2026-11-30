@@ -1,72 +1,117 @@
 # Phase 5: Shape Compaction (Nesting) - Context
 
-**Gathered:** 2026-11-30 (start of the phase; `discuss-phase` still to run)
-**Triage:** `phase`. Gates: discuss yes, research yes, UI-spec after the command shape is fixed,
-plan-check yes. Runs alongside Phases 3 and 4: it needs the geometry model, not the output pipeline.
+**Gathered:** 2026-11-30
+**Status:** Ready for planning
+**Triage:** `phase`. Gates: discuss done, research next (NFP/Minkowski robustness, convex decomposition,
+GA parameters), UI-spec small (one panel), plan-check yes. Runs alongside Phases 3 and 4: it needs the
+geometry model, not the output pipeline.
 
-## Goal
+<domain>
+## Phase Boundary
 
-Compact selected shapes onto a sheet with an opt-in polygon nester that beats the skyline packer,
-is bounded in time, reproducible from a seed, and applies as one undoable set of rigid transforms.
-Skyline stays the default and unchanged.
+Compact selected shapes onto the design page with an opt-in polygon nester based on the SVGnest
+algorithm (MIT), bounded and reproducible, applied as one undoable set of rigid transforms. Skyline
+stays the default and unchanged. Operations, memberships and geometry are never touched; only
+positions and rotations change.
 
-## What the operator decided
+Out of scope: knife, milling, LaserWeb-style operation types (sweep fill, inside/outside cut, raster),
+streaming and recovery, multiple sheets, kerf-derived spacing.
+</domain>
 
-- Use the SVGnest algorithm. SVGnest is MIT.
-- Operations, memberships and geometry must not change; only positions and rotations do.
+<decisions>
+## Implementation Decisions
 
-## Licence facts (checked, not assumed)
+### Origin and licence
+- **D-01** New workspace crate `crates/nest` in StencilCraft (no egui, wasm-buildable), API designed to
+  be upstreamed to craft-libs later. Not in craft-libs now, not inside `crates/layout`.
+- **D-02** Reimplement in Rust from the algorithm's behaviour; no port of `svgnest.js`, no bundled
+  third-party code. Cite SVGnest (MIT, Copyright (c) 2015 Jack Qiao) as the algorithm source in NOTICE and docs.
 
-- `Jack000/SVGnest`: `LICENSE.txt`, MIT, "Copyright (c) 2015 Jack Qiao"; the GitHub licence API
-  reports `MIT` (checked 2026-11-30). AGENTS rule 23 forbids reading GPL/LGPL/AGPL source only, so
-  reading SVGnest is allowed.
-- NOT checked: the third-party code bundled under SVGnest's `util/` (a polygon-clipping library and
-  helpers). Each has its own licence; find them before any copy. Prefer a clean reimplementation of
-  the algorithm and of the geometry primitives over copying files.
-- Copying MIT code needs its notice kept (NOTICE / file header) and provenance recorded in the same
-  change (AGENTS rules 24 and 26). Rule 26 also needs the licence to be on `standards/licences.md`,
-  which is not in this checkout: confirm before adding any dependency.
-
-## What exists now
-
-- `crates/layout`: skyline packing with a rotation step (`nest_on_page`, `layout_mats`,
-  `MatOptions { nest, rotation step }`). Stays the default (NEST-02).
-- A boolean/offset engine already in the workspace (`vectorcraft-pathops`, used for Weld on cut) and
-  `crates/kerf` contour offsetting: candidates for the offset and clipping primitives.
-- No nesting crate in `craft-libs` today (only `geom`).
-- Commands: any new behaviour is a `Command` variant with tests (AGENTS "Everything is a command").
-
-## SVGnest, as its public readme describes it (to verify in research)
-
-- Parts are placed one at a time using **no-fit polygons** (NFP) of each part against the already
-  placed parts and the sheet, so parts touch but never overlap.
-- A **genetic algorithm** searches part order and rotation; fitness favours compact placement.
-- Options: spacing between parts, rotation count, curve tolerance, part-in-part, merging common lines.
-
-These are the behaviours to specify; the implementation is ours.
-
-## Decisions so far (discuss-phase, areas 1-3; area 4 pending)
-
-- **D-01** The nester is a new workspace crate `crates/nest` in StencilCraft (no egui, wasm-buildable),
-  with an API meant to be upstreamed to craft-libs later. Not in craft-libs now (avoids a cross-repo PR
-  and a rev bump first), not inside `crates/layout`.
-- **D-02** Reimplement the algorithm in Rust from its behaviour. No port of `svgnest.js`, no bundled
-  third-party code. Cite SVGnest (MIT, Jack Qiao) as the algorithm source in NOTICE and docs.
-- **D-03** NFP by Minkowski sums over convex decomposition (robust for concave parts, deterministic).
-  Needs a reliable polygon union (the booleans `vectorcraft-pathops` already provides).
-- **D-04** Reuse workspace primitives (`vectorcraft-pathops` offset/simplify/booleans, `crates/kerf`
-  offset, `stencilcraft_geom` flattening/area/bounds). No new polygon dependency. Write only what is
-  missing: convex decomposition and Minkowski sum.
-- **D-05** Curves are flattened (default tolerance 0.1 mm, configurable) only to compute placements;
-  the rigid transform is then applied to the exact path.
+### Geometry core
+- **D-03** No-fit polygons by Minkowski sums over convex decomposition (robust for concave parts,
+  deterministic). Needs a reliable polygon union.
+- **D-04** Reuse workspace primitives: `vectorcraft-pathops` (offset, simplify, booleans), `crates/kerf`
+  offset, `stencilcraft_geom` (flattening, signed area, bounds). No new polygon dependency; write only
+  convex decomposition and the Minkowski sum.
+- **D-05** Curves are flattened (default tolerance 0.1 mm, configurable) only to compute placements; the
+  rigid transform is then applied to the exact path.
 - **D-06** Part spacing is a fixed value in mm (default 0), independent of kerf (kerf decision is open).
-- **D-07** Reproducibility is defined over seed + generation count. A time cap is only a safety valve:
-  it returns the best result so far and says it fired.
-- **D-08** A piece is a single shape or a rigid group that moves and turns as one block.
-- **D-09** Scope is the selection, or every selectable visible shape when nothing is selected.
-- **D-10** One sheet. Unplaced parts are reported, no extra sheets (multi-sheet is a later phase).
 
-## Implemented today vs proposed (reviewed 2026-11-30 with CodeGraph + direct reads)
+### Search and units
+- **D-07** Reproducibility is defined over seed + generation count. A time cap is only a safety valve:
+  it returns the best result so far and reports that it fired.
+- **D-08** Rotations range over [0, 360); the set is configurable.
+- **D-09** A piece is a single shape or a rigid block. Both a `Document.groups` group and a set of
+  shapes sharing `production.attach` move and turn as one block.
+- **D-10** Scope is the selection, or every selectable visible shape when nothing is selected.
+- **D-11** One sheet, and it is the **design page** (`board`), as `nest_on_page` does today. Mats stay
+  with `layout_mats` and are not changed. Multiple sheets are a later phase.
+
+### Command and UI
+- **D-12** Extend `shapes.nest` with optional fields (algorithm, seed, generations, allowed rotations).
+  Without them it behaves exactly as today (NEST-02); MCP and CLI clients do not change.
+- **D-13** The algorithm choice lives in the existing Object > Replicate > Nesting... panel: a
+  Skyline / Polygon selector, and seed and generations in polygon mode. No new action in the selection bar.
+- **D-14** Parts that do not fit: the ones that fit are placed on the sheet and the rest are left
+  **outside the sheet** (operator's wording: "las que no caben las deja fuera del mat"), in one undo
+  step, with the utilisation and the list of parts left outside in the result and the status bar.
+  - Assumed here, to confirm in planning: the parts outside are stacked beside the sheet's edge without
+    overlapping each other, so they stay visible; this behaviour belongs to the polygon mode, and the
+    skyline keeps failing as a whole unless the client opts in, to protect NEST-02.
+
+### Claude's Discretion
+- GA defaults (population, generations), the default rotation set, convex-decomposition method, and the
+  exact layout of the parts left outside the sheet.
+</decisions>
+
+<specifics>
+## Specific Ideas
+
+- "Usando el algoritmo de svgnest, que es MIT" - the algorithm is the reference; the code is ours.
+- The nesting that exists already is a box packer; the point of this phase is contour-level compaction
+  (concave fit, part-in-part), which a box packer cannot do.
+</specifics>
+
+<canonical_refs>
+## Canonical References
+
+**Downstream agents MUST read these before planning or implementing.**
+
+### Project plan
+- `.planning/ROADMAP.md` - Phase 5 goal and success criteria.
+- `.planning/REQUIREMENTS.md` - NEST-01..07.
+- `.planning/phases/05-shape-compaction-nesting/05-DISCUSSION-LOG.md` - audit trail of this discussion (not an input to planning).
+
+### Existing nesting in the app (to extend, not duplicate)
+- `crates/layout/src/mats.rs` - `nest_on_page`, `layout_mats`, `Packer`, `skyline_fit`, `angles`, `collect_pieces`.
+- `crates/engine/src/lib.rs` - `Command::ShapesNest` (`shapes.nest`), its handler and the `nesting_packs_the_selection_onto_the_page_in_one_step` test.
+- `apps/stencilcraft/src/effects.rs` - `EffectKind::Nesting`, the panel fields.
+- `apps/stencilcraft/src/menus.rs` - Object > Replicate > Nesting... entry.
+- `docs/mcp.md` - the `shapes.nest` tool and its automation contract.
+
+### Rules that bind the work
+- `AGENTS.md` rules 9 (reusable code), 13 (no panics), 14 (commands, automation parity), 23-26 (clean room, provenance, licences), 27-29 (tests).
+- SVGnest: https://github.com/Jack000/SVGnest, `LICENSE.txt` (MIT). Its `util/` third-party code was NOT checked and must not be copied.
+</canonical_refs>
+
+<code_context>
+## Existing Code Insights
+
+### Reusable Assets
+- `stencilcraft_geom`: path flattening, signed area, bounds.
+- `vectorcraft-pathops`: `offset_path` (joins, miter), simplify, the booleans used by Weld.
+- `crates/kerf`: closed-polygon offset.
+- `Engine::vector_transform`: applies a rigid map to shapes as one undo step; `shapes.nest` already uses it.
+
+### Established Patterns
+- Every behaviour is a `Command` variant with serde-tagged parameters and tests; the panel reads the same command (`EffectDef { command: "shapes.nest", fields }`).
+- Operations and memberships are keyed by shape id, so a rigid move never touches them.
+
+### Integration Points
+- `nest_on_page` returns `Vec<(Vec<u64>, Affine)>`; the new nester should return the same shape of result so the command handler stays small.
+- `crates/layout` skyline and `layout_mats` must not change behaviour.
+
+### Implemented today vs proposed (reviewed 2026-11-30 with CodeGraph + direct reads)
 
 The CodeGraph index of `refs/stencilcraft` predates `nest_on_page` and `ShapesNest`, so those files were
 read directly (`crates/layout/src/mats.rs`, `crates/engine/src/lib.rs`, `apps/stencilcraft/src/effects.rs`).
@@ -89,7 +134,7 @@ What already works and stays: skyline remains the default (NEST-02), rigid `Affi
 `vector_transform` (one undo step), limits `MAX_PIECES` 10 000 and spacing 0-100 mm, Guide and hidden
 shapes skipped. `layout_mats` (multi-mat for cutters) shares the packer and must not change behaviour.
 
-### Corrections to the decisions above, found by the review
+#### Corrections found by the review (already reflected in the decisions above)
 
 1. **Sheet (D-10)**: today `nest_on_page` packs onto the document page (`board`), not onto a mat. The
    decision should read "one sheet = the design page, as today"; mats belong to `layout_mats`.
@@ -102,37 +147,20 @@ shapes skipped. `layout_mats` (multi-mat for cutters) shares the packer and must
 5. `collect_pieces` walks `doc.layers` (visible layers). Shapes that belong to no layer, and
    operations, are not considered. Check this against the operations-first model.
 
-## Gray areas for `discuss-phase`
+</code_context>
 
-1. **Where the algorithm lives.** AGENTS rule 9 says reusable algorithms SHOULD live in `craft-libs`.
-   A generic nester is a candidate for its own crate there; the app keeps policy (mat, UI, commands).
-2. **Port or reimplement.** MIT allows porting with attribution; a reimplementation in Rust from the
-   behaviour is cleaner and avoids the bundled third-party code. Operator call.
-3. **NFP method.** Orbiting versus Minkowski sums over convex decomposition; robustness on concave
-   and self-touching outlines; hole handling for part-in-part.
-4. **Geometry primitives.** Reuse `vectorcraft-pathops` and the kerf offsetter, or add a dependency
-   (licence list, wasm-buildable, no panics).
-5. **Determinism versus time cap.** A wall-clock cap breaks reproducibility. Proposal: determinism is
-   defined over seed + generation limit; the time cap is a safety valve that returns the best so far
-   and reports that it fired.
-6. **Units of nesting.** Single shapes, groups as rigid units, or operation-aware (keep a part's
-   operations together). Memberships already travel with the shape id.
-7. **Sheet model.** Reuse the mat sizes of `layout`; multiple sheets and overflow reporting.
-8. **Curves.** Flatten with a tolerance for placement, then apply the transform to the exact path.
-9. **Command shape.** One `layout.nest` command returning placements, applied as a single undo step;
-   identical from desktop, CLI and MCP (NEST-05).
-10. **UI.** Where the Nest action and options live (Arrange menu, selection bar next to Select
-    similar), and how utilisation and unplaced parts are shown (NEST-07). Needs a UI-spec after 9.
+<deferred>
+## Deferred Ideas
 
-## Out of scope
+- Multiple sheets and overflow to new sheets - later phase.
+- Spacing derived from the operations' kerf - after the kerf decision (per operation recommended).
+- Operation-aware nesting (keep a part's operations together) - not needed: memberships follow the shape id.
+- LaserWeb-style operation types (sweep fill, inside/outside cut, raster) via first-principles specs - separate phase.
+- Menu bar visibility on macOS (menus live only in the OS menu bar) - separate task; affects how the Nesting panel is found.
+- Making the menu-less entry points discoverable (Nest action in the selection bar) - revisit after the menu question.
+</deferred>
 
-Knife, milling, laser sweep/raster operation types, streaming and recovery.
+---
 
-## Test ideas (relations, not exact values)
-
-- No overlap and spacing respected, on random and hostile outlines.
-- Utilisation not worse than skyline on a fixed fixture set.
-- Same seed + limits give the same placements; different seeds may differ.
-- Part-in-part: a small part is placed inside a large part's hole when it fits.
-- Rigid transforms only: path shape unchanged up to rotation and translation.
-- A cap always returns a valid result; non-finite or huge input is rejected, not panicked on.
+*Phase: 05-shape-compaction-nesting*
+*Context gathered: 2026-11-30*
