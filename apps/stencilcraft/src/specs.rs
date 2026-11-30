@@ -567,7 +567,7 @@ fn step(w: &mut World, text: &str) -> Result<(), String> {
         click_menu(w.h(), &format!("Rename {old}"));
         w.h()
             .get_by_label("Operation name")
-            .set_text_value_accesskit(&name);
+            .set_text_value_accesskit(name);
         w.run();
         click(w.h(), "Rename");
         return Ok(());
