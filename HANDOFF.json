@@ -1,0 +1,104 @@
+{
+  "version": "1.0",
+  "timestamp": "2026-11-30T14:47:14.318Z",
+  "source": "auto-postool",
+  "partial": true,
+  "phase": "03",
+  "phase_name": "Per-Operation Laser Output",
+  "phase_dir": ".planning/phases/03-per-operation-laser-output",
+  "plan": null,
+  "task": null,
+  "total_tasks": 3,
+  "status": "auto-checkpoint",
+  "completed_tasks": [],
+  "remaining_tasks": [
+    {
+      "id": "01",
+      "name": "Task 1: resolve step + operation-major emit_job wired end to end",
+      "status": "not_started"
+    },
+    {
+      "id": "02",
+      "name": "Task 1: Cross-surface byte-parity golden test (CLI vs in-process emit_job)",
+      "status": "not_started"
+    },
+    {
+      "id": "03",
+      "name": "Task 1: resolve integration tests — ordering, membership, unassigned exclusion, dangling bindings",
+      "status": "not_started"
+    }
+  ],
+  "blockers": [
+    {
+      "description": "Cross-repo `[patch]` must be replaced by an upstreamable craft-libs revision before PR.",
+      "type": "technical",
+      "workaround": ""
+    },
+    {
+      "description": "`ShapeProduction.operation` users (layout grouping, `ShapesSetStyle`) need a migration path that does not silently drop per-shape overrides.",
+      "type": "technical",
+      "workaround": ""
+    },
+    {
+      "description": "Root `ROADMAP.md` and `docs/gaps.md` must move with any shipped StencilCraft behaviour.",
+      "type": "technical",
+      "workaround": ""
+    }
+  ],
+  "human_actions_pending": [],
+  "decisions": [
+    {
+      "decision": "Geometry stored once; operation layers reference shapes (N:M), replacing `Layer.shapes: Vec<Shape>`.",
+      "rationale": "",
+      "phase": "03"
+    },
+    {
+      "decision": "Direct object operation is represented as a one-shape layer — no new per-shape operation ownership.",
+      "rationale": "",
+      "phase": "03"
+    },
+    {
+      "decision": "\"Unassigned\" is a derived UI group, never persisted and never emitted.",
+      "rationale": "",
+      "phase": "03"
+    },
+    {
+      "decision": "Document changes go to `craft-libs`; development pins a local branch via `[patch]`.",
+      "rationale": "",
+      "phase": "03"
+    },
+    {
+      "decision": "Current milestone is document organization (phases 1–4); streaming/recovery/raster are the next milestone.",
+      "rationale": "",
+      "phase": "03"
+    },
+    {
+      "decision": "Phase 2.1 (inserted): import preserves `<g>` nesting as groups; styling is a hint (ADR 0001), legacy mode behind `import_legacy_style_operations`.",
+      "rationale": "",
+      "phase": "03"
+    },
+    {
+      "decision": "Phase 2.1 (inserted): operations are separated from geometry — `Document.operations` first-class, `Layer` geometry-only; unpublished v2 revised in place, v1 migrates in one hop.",
+      "rationale": "",
+      "phase": "03"
+    },
+    {
+      "decision": "Bulk-create confirmation is preference-driven (`bulk_confirm_threshold`, default 10).",
+      "rationale": "",
+      "phase": "03"
+    },
+    {
+      "decision": "Quick task `261127-pfl` (2026-11-27): operations/profiles link UX wave landed — profile `id`/colour, Photoshop link glyph, compact palette, member move/Shift-copy (`OperationMoveMembers`), profile columns/counter/footer icons and the differing-settings dialog; 49 Gherkin scenarios green. Docs in `OPERATIONS-LAYERS-REQUIREMENTS.md`, `locators.md`, `GAPS.md`, `ROADMAP.md`.",
+      "rationale": "",
+      "phase": "03"
+    },
+    {
+      "decision": "Follow-up (2026-11-27): profile colours were parsed as decimal, so every `#rrggbb` fell back to grey. Fixed to `from_str_radix(hex, 16)` with a 6-char guard and per-kind fallback; profiles now share the operation colour popup (`ColorTarget`) and a committed colour recolours linked operations, row wells and the canvas. Visual gate captured; `cargo test -p stencilcraft` 79 green, clippy/fmt/layers clean (only pre-existing `stencilcraft-import` tests fail under `xtask ci`).",
+      "rationale": "",
+      "phase": "03"
+    }
+  ],
+  "uncommitted_files": [],
+  "next_action": "Ready to execute",
+  "context_notes": "Status: Ready to execute\n\nStopped at: Phase 02.1 complete, ready to execute Phase 03"
+}

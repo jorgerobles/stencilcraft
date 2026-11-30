@@ -45,6 +45,63 @@ Skyline stays the default and unchanged.
 
 These are the behaviours to specify; the implementation is ours.
 
+## Decisions so far (discuss-phase, areas 1-3; area 4 pending)
+
+- **D-01** The nester is a new workspace crate `crates/nest` in StencilCraft (no egui, wasm-buildable),
+  with an API meant to be upstreamed to craft-libs later. Not in craft-libs now (avoids a cross-repo PR
+  and a rev bump first), not inside `crates/layout`.
+- **D-02** Reimplement the algorithm in Rust from its behaviour. No port of `svgnest.js`, no bundled
+  third-party code. Cite SVGnest (MIT, Jack Qiao) as the algorithm source in NOTICE and docs.
+- **D-03** NFP by Minkowski sums over convex decomposition (robust for concave parts, deterministic).
+  Needs a reliable polygon union (the booleans `vectorcraft-pathops` already provides).
+- **D-04** Reuse workspace primitives (`vectorcraft-pathops` offset/simplify/booleans, `crates/kerf`
+  offset, `stencilcraft_geom` flattening/area/bounds). No new polygon dependency. Write only what is
+  missing: convex decomposition and Minkowski sum.
+- **D-05** Curves are flattened (default tolerance 0.1 mm, configurable) only to compute placements;
+  the rigid transform is then applied to the exact path.
+- **D-06** Part spacing is a fixed value in mm (default 0), independent of kerf (kerf decision is open).
+- **D-07** Reproducibility is defined over seed + generation count. A time cap is only a safety valve:
+  it returns the best result so far and says it fired.
+- **D-08** A piece is a single shape or a rigid group that moves and turns as one block.
+- **D-09** Scope is the selection, or every selectable visible shape when nothing is selected.
+- **D-10** One sheet. Unplaced parts are reported, no extra sheets (multi-sheet is a later phase).
+
+## Implemented today vs proposed (reviewed 2026-11-30 with CodeGraph + direct reads)
+
+The CodeGraph index of `refs/stencilcraft` predates `nest_on_page` and `ShapesNest`, so those files were
+read directly (`crates/layout/src/mats.rs`, `crates/engine/src/lib.rs`, `apps/stencilcraft/src/effects.rs`).
+
+| Aspect | Implemented (`shapes.nest` / `nest_on_page`) | Proposed (SVGnest-style polygon nester) |
+| --- | --- | --- |
+| Part model | Axis-aligned bounding box of the (rotated) piece | The outline polygon, flattened |
+| Placement | Skyline: lowest, then leftmost, per allowed angle | No-fit-polygon placement |
+| Concave fit, holes, part-in-part | No (a box never goes into another's hole) | Yes (NEST-03) |
+| Search | None: pieces sorted by box area, descending, one pass | Seeded genetic algorithm over order and rotation |
+| Rotations | Step 1-180 deg, at most 36 angles in [0,180), about the box centre | A configured set over [0,360): a polygon is not symmetric at 180 deg |
+| Piece unit | Shapes sharing `production.attach`; does not use `Document.groups` | Shape or rigid `Document.groups` group (D-08) |
+| Sheet | The design page (`board`) | Must stay the page, see correction 1 |
+| Not everything fits | Whole command fails, nothing moves | Place what fits and report the rest, see correction 3 |
+| Result | `ShapesEdited`, one undo step, no figures | Placements, utilisation and the unplaced list |
+| Determinism | Deterministic by construction | Seed + generations (D-07) |
+| UI | Object > Replicate > Nesting... (spacing, rotation step); native macOS menu only | Same panel plus algorithm choice (area 4) |
+
+What already works and stays: skyline remains the default (NEST-02), rigid `Affine` per piece through
+`vector_transform` (one undo step), limits `MAX_PIECES` 10 000 and spacing 0-100 mm, Guide and hidden
+shapes skipped. `layout_mats` (multi-mat for cutters) shares the packer and must not change behaviour.
+
+### Corrections to the decisions above, found by the review
+
+1. **Sheet (D-10)**: today `nest_on_page` packs onto the document page (`board`), not onto a mat. The
+   decision should read "one sheet = the design page, as today"; mats belong to `layout_mats`.
+2. **Rotations**: the current angle list assumes a box repeats every half turn. The polygon nester must
+   range over [0,360).
+3. **Unplaced parts**: partial placement changes the current "fail as a whole" contract of `shapes.nest`.
+   Make it opt-in or version the result, so existing clients keep their behaviour (NEST-02).
+4. **Piece unit (D-08)**: the existing `attach` groups and the document's `Document.groups` are two
+   different things; decide how they map before planning.
+5. `collect_pieces` walks `doc.layers` (visible layers). Shapes that belong to no layer, and
+   operations, are not considered. Check this against the operations-first model.
+
 ## Gray areas for `discuss-phase`
 
 1. **Where the algorithm lives.** AGENTS rule 9 says reusable algorithms SHOULD live in `craft-libs`.
