@@ -272,6 +272,7 @@ impl StencilApp {
     /// Applies the swatch, settings, delete and rename clicks recorded during the draw pass.
     fn apply_operation_clicks(&mut self, hits: &OpHits) {
         if let Some((id, anchor)) = hits.swatch_click.take() {
+            self.commit_colour_edit();
             self.color_popup_value = self
                 .engine
                 .doc
@@ -772,4 +773,31 @@ fn new_operation_footer(ui: &mut egui::Ui, bulk: &mut Option<BulkKind>, add_to_c
             *add_to_current = true;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profiles_panel::tests::with_pending_profile_edit;
+
+    #[test]
+    fn opening_an_operation_swatch_commits_the_open_profile_colour_first() {
+        with_pending_profile_edit(|app, anchor| {
+            app.run_command(Command::ShapeAddRect {
+                x: 0.0,
+                y: 0.0,
+                width: 5.0,
+                height: 5.0,
+            });
+            let hits = OpHits::default();
+            let id = app.engine.doc.operations.last().map_or(0, |op| op.id);
+            *hits.swatch_click.borrow_mut() = Some((id, anchor));
+
+            app.apply_operation_clicks(&hits);
+
+            assert_eq!(app.prefs.profiles[0].color, "#ff0000");
+            assert!(app.profile_color_popup.is_none());
+            assert!(matches!(app.color_popup, Some((open, _)) if open == id));
+        });
+    }
 }

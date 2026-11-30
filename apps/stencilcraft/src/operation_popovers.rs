@@ -409,14 +409,21 @@ impl StencilApp {
             self.color_popup = Some((id, anchor));
         } else {
             if self.color_popup_dirty {
-                self.detached_ops.insert(id);
-                let hex = hex_of(self.color_popup_value);
-                self.run_command(Command::Document(DocumentCommand::OperationSetColor {
-                    id,
-                    color: Some(hex),
-                }));
+                self.commit_operation_colour(id);
             }
             self.color_popup = None;
         }
+    }
+
+    /// Write the working colour into operation `id`. A colour of its own ends the link,
+    /// which would otherwise show the profile's colour instead.
+    pub(crate) fn commit_operation_colour(&mut self, id: u64) {
+        self.detached_ops.insert(id);
+        let hex = hex_of(self.color_popup_value);
+        self.run_command(Command::Document(DocumentCommand::OperationSetColor {
+            id,
+            color: Some(hex),
+        }));
+        self.color_popup_dirty = false;
     }
 }

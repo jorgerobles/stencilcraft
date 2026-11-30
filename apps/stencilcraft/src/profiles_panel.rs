@@ -145,23 +145,8 @@ impl StencilApp {
                     });
             });
 
-        if let Some((index, anchor)) = recolor_click
-            && self.prefs.profiles.get(index).is_some()
-        {
-            if matches!(
-                self.profile_color_popup,
-                Some((open, _)) if open == index
-            ) {
-                if self.color_popup_dirty {
-                    self.commit_profile_color(index);
-                }
-                self.profile_color_popup = None;
-            } else {
-                self.color_popup_value = operations::profile_color(&self.prefs.profiles[index]);
-                self.color_popup_dirty = false;
-                self.profile_color_open = true;
-                self.profile_color_popup = Some((index, anchor));
-            }
+        if let Some((index, anchor)) = recolor_click {
+            self.toggle_profile_colour_popup(index, anchor);
         }
         if extract {
             let found =
@@ -240,6 +225,38 @@ impl StencilApp {
             ids.len(),
             profile.name
         );
+    }
+
+    /// A click on profile `index`'s swatch: closes its popover when it is the open one,
+    /// else opens it. A colour edit left in another popover is committed first.
+    pub(crate) fn toggle_profile_colour_popup(&mut self, index: usize, anchor: egui::Response) {
+        if self.prefs.profiles.get(index).is_none() {
+            return;
+        }
+        let was_open = matches!(self.profile_color_popup, Some((open, _)) if open == index);
+        self.commit_colour_edit();
+        if !was_open {
+            self.color_popup_value = operations::profile_color(&self.prefs.profiles[index]);
+            self.color_popup_dirty = false;
+            self.profile_color_open = true;
+            self.profile_color_popup = Some((index, anchor));
+        }
+    }
+
+    /// Commit an uncommitted colour edit of whichever colour popover is open, then close
+    /// both. The popovers share one working colour, so opening another target without
+    /// this would overwrite the edit.
+    pub(crate) fn commit_colour_edit(&mut self) {
+        if self.color_popup_dirty {
+            if let Some((index, _)) = self.profile_color_popup {
+                self.commit_profile_color(index);
+            } else if let Some((id, _)) = self.color_popup {
+                self.commit_operation_colour(id);
+            }
+        }
+        self.profile_color_popup = None;
+        self.color_popup = None;
+        self.color_popup_dirty = false;
     }
 
     /// Write the working colour into profile `index`, persist it and repaint
@@ -355,5 +372,44 @@ impl StencilApp {
     #[cfg(target_arch = "wasm32")]
     fn export_profiles(&mut self) {
         self.status = "exporting profiles needs the desktop app".to_string();
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) const RED: egui::Color32 = egui::Color32::from_rgb(0xff, 0x00, 0x00);
+
+    /// An app whose profile 0's colour popover is open with an uncommitted red edit,
+    /// handed to `then` together with a response to anchor the next popover on.
+    pub(crate) fn with_pending_profile_edit(then: impl FnOnce(&mut StencilApp, egui::Response)) {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx).unwrap();
+        let mut app = StencilApp::new(None);
+        let mut then = Some(then);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let anchor = ui.label("anchor");
+            app.profile_color_popup = Some((0, anchor.clone()));
+            app.color_popup_value = RED;
+            app.color_popup_dirty = true;
+            if let Some(then) = then.take() {
+                then(&mut app, anchor);
+            }
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn opening_another_profile_swatch_commits_the_pending_colour_first() {
+        with_pending_profile_edit(|app, anchor| {
+            assert!(app.prefs.profiles.len() >= 2);
+            app.toggle_profile_colour_popup(1, anchor);
+
+            assert_eq!(app.prefs.profiles[0].color, "#ff0000");
+            assert!(matches!(app.profile_color_popup, Some((1, _))));
+            assert!(!app.color_popup_dirty);
+            assert_ne!(app.color_popup_value, RED);
+        });
     }
 }
