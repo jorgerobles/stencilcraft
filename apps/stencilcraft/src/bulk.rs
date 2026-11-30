@@ -16,6 +16,8 @@ pub struct PendingBulk {
     kind: BulkKind,
     /// Shapes the operations would cover.
     shapes: Vec<u64>,
+    /// The engine the action was requested in; a replaced document drops the action.
+    engine: u64,
 }
 
 /// What "Select similar" matches on.
@@ -114,7 +116,11 @@ impl StencilApp {
             return;
         }
         if shapes.len() as u32 > self.prefs.bulk_confirm_threshold {
-            self.pending_bulk = Some(PendingBulk { kind, shapes });
+            self.pending_bulk = Some(PendingBulk {
+                kind,
+                shapes,
+                engine: self.engine.instance_id(),
+            });
             self.bulk_dialog_open = true;
         } else {
             self.run_bulk(kind, &shapes);
@@ -199,10 +205,24 @@ impl StencilApp {
         }
     }
 
+    /// The pending bulk action, unless the document it was requested in has been replaced
+    /// meanwhile: then it is dropped, because its shape ids now name other shapes. A change
+    /// of selection or an edit of the same document keeps the action as requested.
+    fn live_pending_bulk(&mut self) -> Option<PendingBulk> {
+        let pending = self.pending_bulk.clone()?;
+        if pending.engine == self.engine.instance_id() {
+            return Some(pending);
+        }
+        self.pending_bulk = None;
+        self.bulk_dialog_open = false;
+        self.status = "the document changed; the pending bulk action was cancelled".to_string();
+        None
+    }
+
     /// The confirm gate for bulk creation over the threshold: "Create N
     /// operations? Continue?" (D-07).
     pub(crate) fn bulk_confirm_dialog(&mut self, ui: &mut egui::Ui) {
-        let Some(pending) = self.pending_bulk.clone() else {
+        let Some(pending) = self.live_pending_bulk() else {
             return;
         };
         let n = pending.kind.plan(&pending.shapes).len();
@@ -230,5 +250,53 @@ impl StencilApp {
         } else if shown.output.closed.is_some() {
             self.pending_bulk = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app_with_shapes(count: u32) -> StencilApp {
+        let mut app = StencilApp::new(None);
+        for i in 0..count {
+            app.run_command(Command::ShapeAddRect {
+                x: f64::from(i) * 12.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            });
+        }
+        app
+    }
+
+    #[test]
+    fn a_pending_bulk_action_does_not_survive_a_replaced_document() {
+        let mut app = app_with_shapes(3);
+        app.prefs.bulk_confirm_threshold = 1;
+        app.select_all_shapes();
+        app.request_bulk(BulkKind::EachSelected);
+        assert!(app.live_pending_bulk().is_some());
+
+        // The same ids exist in the document that replaces the first.
+        let other = app_with_shapes(3);
+        app.engine = other.engine;
+
+        assert!(app.live_pending_bulk().is_none());
+        assert!(app.pending_bulk.is_none());
+        assert!(!app.bulk_dialog_open);
+    }
+
+    #[test]
+    fn a_pending_bulk_action_keeps_its_snapshot_when_only_the_selection_changes() {
+        let mut app = app_with_shapes(3);
+        app.prefs.bulk_confirm_threshold = 1;
+        app.select_all_shapes();
+        app.request_bulk(BulkKind::EachSelected);
+        app.set_selection([1]);
+
+        let pending = app.live_pending_bulk();
+
+        assert_eq!(pending.map(|p| p.shapes), Some(vec![1, 2, 3]));
     }
 }
