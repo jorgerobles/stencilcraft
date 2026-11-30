@@ -2402,6 +2402,24 @@ impl StencilApp {
         self.last_shown_panel = Some(panel);
     }
 
+    /// Switch to Make and bring Properties forward: the Send controls live in that panel,
+    /// which may sit behind another tab (Geometry is the default).
+    pub fn show_send(&mut self) {
+        use craft_behavior::dock::Action;
+        self.send_mode = true;
+        if self.workspace.layout().contains(&WorkspacePanel::Inspector) {
+            if let Err(error) = Arc::make_mut(&mut self.workspace).apply(
+                Action::activate(WorkspacePanel::Inspector),
+                false,
+                panel_permissions,
+            ) {
+                self.status = format!("could not show panel: {error}");
+            }
+        } else {
+            self.show_panel(WorkspacePanel::Inspector);
+        }
+    }
+
     /// Keep the firmware version a send reported (trimmed, at most 64 characters).
     pub fn note_firmware(&mut self, value: &serde_json::Value) -> Option<String> {
         let firmware = value["firmware"]
@@ -4729,11 +4747,11 @@ impl StencilApp {
                 self.set_selection(same);
             }
             TopMenuAction::ShowDesign => self.send_mode = false,
-            TopMenuAction::ShowSend => self.send_mode = true,
+            TopMenuAction::ShowSend => self.show_send(),
             TopMenuAction::ShowPanel(panel) => self.show_panel(panel),
             TopMenuAction::DirectSelectTool => self.active_tool = ActiveTool::DirectSelect,
             TopMenuAction::DryRun => {
-                self.send_mode = true;
+                self.show_send();
                 self.send.summary = Some(self.encode_send_summary());
             }
             TopMenuAction::Quit => {
@@ -4839,7 +4857,7 @@ impl StencilApp {
             }
             TopMenuAction::SetSendMode(mode) => {
                 self.send.mode = mode;
-                self.send_mode = true;
+                self.show_send();
             }
             TopMenuAction::ToggleStarterMode => {
                 self.prefs.starter_mode = !self.prefs.starter_mode;
@@ -5296,7 +5314,11 @@ impl StencilApp {
         self.kerf_preview = preview_kerf;
         self.prefs.show_rulers = show_rulers;
         self.prefs.show_grid = show_grid;
-        self.send_mode = send_mode;
+        if send_mode && !self.send_mode {
+            self.show_send();
+        } else {
+            self.send_mode = send_mode;
+        }
         (
             self.panels.polygon_sides,
             self.panels.star_points,
@@ -8406,6 +8428,27 @@ mod tests {
         assert_eq!(app.engine.doc, edited);
         assert!(app.is_modified());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn make_brings_properties_forward_and_startup_keeps_geometry_active() {
+        let mut app = StencilApp::new(None);
+        let startup = app.workspace.clone();
+        let mut properties_forward = default_workspace();
+        Arc::make_mut(&mut properties_forward)
+            .apply(
+                Action::activate(WorkspacePanel::Inspector),
+                false,
+                panel_permissions,
+            )
+            .unwrap();
+        // Geometry is the tab on top at startup, so activating Properties is a change.
+        assert_ne!(startup, properties_forward);
+
+        app.show_send();
+
+        assert!(app.send_mode);
+        assert_eq!(app.workspace, properties_forward);
     }
 
     #[test]

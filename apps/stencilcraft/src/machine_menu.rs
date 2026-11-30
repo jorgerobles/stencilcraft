@@ -53,7 +53,7 @@ impl StencilApp {
     /// Queue `action` and show the Send tab, which runs it.
     pub fn queue_machine_action(&mut self, action: MachineAction) {
         self.machine_action = Some(action);
-        self.send_mode = true;
+        self.show_send();
     }
 
     /// Whether a cutter is chosen in the Send tab.
