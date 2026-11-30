@@ -91,7 +91,9 @@ impl StencilApp {
             visuals,
         };
 
+        let keys_before = pass.selection.items.clone();
         self.geometry_tree(ui, &mut pass);
+        let tree_changed = pass.selection.items != keys_before;
 
         let GeoPass {
             events,
@@ -108,7 +110,7 @@ impl StencilApp {
             self.assign_dialog = true;
         }
 
-        self.follow_geometry_selection();
+        self.follow_geometry_selection(tree_changed);
         self.apply_geometry_events(events, entered_parent);
 
         if make_group {
@@ -371,13 +373,16 @@ impl StencilApp {
         row
     }
 
-    /// Deep-select: a selected group stands for every shape it holds.
-    fn follow_geometry_selection(&mut self) {
+    /// Deep-select: a selected group stands for every shape it holds. A tree selection
+    /// the user just changed is followed even when it is now empty, so deselecting the
+    /// last row clears the canvas. An empty tree selection the user did not touch comes
+    /// from the canvas (stale ids the tree skipped) and leaves the canvas alone.
+    fn follow_geometry_selection(&mut self, tree_changed: bool) {
         let shapes = {
             let doc = &self.engine.doc;
             shapes_of_geo_selection(doc, &self.geo_selection.items)
         };
-        if !shapes.is_empty() && shapes != self.selected_shapes {
+        if (tree_changed || !shapes.is_empty()) && shapes != self.selected_shapes {
             self.select_exact(shapes);
         }
         // The tree itself made (or left) this selection: nothing to follow.
@@ -447,12 +452,83 @@ impl StencilApp {
         }
     }
 
-    /// Ungroup every selected group.
+    /// Ungroup every selected group, then drop those group keys from the tree
+    /// selection: the groups are gone, and a repeated action must not resubmit them.
     fn ungroup_geometry_selection(&mut self) {
+        let is_group = |key: &GeoKey| matches!(key, GeoKey::Group(_));
         for key in self.geo_selection.items.clone() {
             if let GeoKey::Group(id) = key {
                 self.run_command(Command::Document(DocumentCommand::GroupUngroup { id }));
             }
         }
+        let selection = &mut self.geo_selection;
+        selection.items.retain(|key| !is_group(key));
+        if selection.lead.as_ref().is_some_and(is_group) {
+            selection.lead = selection.items.last().copied();
+        }
+        if selection.anchor.as_ref().is_some_and(is_group) {
+            selection.anchor = selection.items.first().copied();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app_with_two_rects() -> StencilApp {
+        let mut app = StencilApp::new(None);
+        for x in [0.0, 20.0] {
+            app.run_command(Command::ShapeAddRect {
+                x,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            });
+        }
+        app
+    }
+
+    #[test]
+    fn deselecting_the_last_tree_row_clears_the_canvas_selection() {
+        let mut app = app_with_two_rects();
+        app.set_selection([1]);
+        app.geo_selection = Selection::default();
+
+        // The empty tree selection came from the canvas side: leave the shape selected.
+        app.follow_geometry_selection(false);
+        assert_eq!(app.selected_shapes, vec![1]);
+
+        // The user emptied the tree: the shapes it represented are deselected.
+        app.follow_geometry_selection(true);
+        assert!(app.selected_shapes.is_empty());
+        assert!(app.geo_synced.is_empty());
+    }
+
+    #[test]
+    fn ungrouping_drops_the_group_keys_from_the_tree_selection() {
+        let mut app = app_with_two_rects();
+        app.run_command(Command::Document(DocumentCommand::GroupCreate {
+            ids: vec![1, 2],
+            groups: Vec::new(),
+            name: "G".to_string(),
+        }));
+        let group = app.engine.doc.groups[0].id;
+        app.geo_selection = Selection::new(
+            vec![GeoKey::Group(group), GeoKey::Shape(1)],
+            Some(GeoKey::Group(group)),
+            Some(GeoKey::Group(group)),
+        );
+
+        app.ungroup_geometry_selection();
+
+        assert!(app.engine.doc.groups.is_empty());
+        assert_eq!(app.geo_selection.items, vec![GeoKey::Shape(1)]);
+        assert_eq!(app.geo_selection.lead, Some(GeoKey::Shape(1)));
+        assert_eq!(app.geo_selection.anchor, Some(GeoKey::Shape(1)));
+        // A repeated ungroup finds nothing left to submit.
+        app.status.clear();
+        app.ungroup_geometry_selection();
+        assert!(app.status.is_empty(), "{}", app.status);
     }
 }
