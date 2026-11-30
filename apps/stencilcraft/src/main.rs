@@ -59,6 +59,7 @@ mod actions;
 mod arc_draw;
 mod build_channel;
 mod build_flavor;
+mod bulk;
 mod click_draw;
 mod colour_panels;
 mod control;
@@ -82,6 +83,7 @@ mod print_preview;
 mod profile;
 mod profile_root;
 mod selection_menu;
+use bulk::{BulkKind, PendingBulk, SimilarBy};
 mod rows;
 use rows::{
     EYE_COLUMN, GeoKey, GeoRowInfo, GeoSource, Highlight, LINK_COLUMN, MembersDrag, NAME_COLUMN,
@@ -1618,47 +1620,6 @@ pub enum CanvasViewCommand {
     ZoomPercent(u16),
     /// Turn the view to this many clockwise quarter turns about the canvas centre.
     Rotate(u8),
-}
-
-/// A bulk "new operation" action waiting for its confirm gate (D-07).
-#[derive(Clone, Debug, PartialEq)]
-pub struct PendingBulk {
-    kind: BulkKind,
-    /// Shapes the operations would cover.
-    shapes: Vec<u64>,
-}
-
-/// What "Select similar" matches on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SimilarBy {
-    Stroke,
-    Fill,
-    Both,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BulkKind {
-    AllSelected,
-    EachSelected,
-}
-
-impl BulkKind {
-    /// The operations this action creates over `shapes`, as (name, color, members).
-    fn plan(self, shapes: &[u64]) -> Vec<(String, Option<String>, Vec<u64>)> {
-        match self {
-            Self::AllSelected => {
-                if shapes.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![("Cut".to_string(), None, shapes.to_vec())]
-                }
-            }
-            Self::EachSelected => shapes
-                .iter()
-                .map(|id| (format!("Cut #{id}"), None, vec![*id]))
-                .collect(),
-        }
-    }
 }
 
 pub struct StencilApp {
@@ -6036,63 +5997,6 @@ impl StencilApp {
         self.status = "exporting profiles needs the desktop app".to_string();
     }
 
-    /// The Geometry panel: `Document.groups` walked recursively, plus the
-    /// derived Unassigned leaf list. Double-click enters a group, click
-    /// (shift/marquee deep-)selects, group/ungroup dispatch GroupCreate /
-    /// GroupUngroup after the UI pass (D-08).
-    /// The geometry's own stroke and fill colours (lower-case hex), independent of any
-    /// operation. A shape without one has `None`, and all such shapes look alike.
-    fn shape_colours(&self, id: u64) -> (Option<String>, Option<String>) {
-        let Some(shape) = self.engine.doc.get_shape(id) else {
-            return (None, None);
-        };
-        let norm = |c: &Option<String>| c.as_ref().map(|c| c.to_ascii_lowercase());
-        (
-            norm(&shape.production.line_color),
-            norm(&shape.production.fill_color),
-        )
-    }
-
-    /// Select every shape whose own colours match the selected ones: the same stroke,
-    /// the same fill, or both. Colours belong to the geometry, not to its operations.
-    /// A generic selection action (the selection bar's "Select similar"); creating an
-    /// operation from the result is the ordinary "New operation from all selected".
-    pub fn select_similar(&mut self, by: SimilarBy) {
-        let seeds: Vec<_> = self
-            .selected_shapes
-            .iter()
-            .map(|id| self.shape_colours(*id))
-            .collect();
-        let matches = |(stroke, fill): &(Option<String>, Option<String>)| {
-            seeds.iter().any(|(seed_stroke, seed_fill)| match by {
-                SimilarBy::Stroke => seed_stroke == stroke,
-                SimilarBy::Fill => seed_fill == fill,
-                SimilarBy::Both => seed_stroke == stroke && seed_fill == fill,
-            })
-        };
-        let mut ids: Vec<u64> = self
-            .engine
-            .doc
-            .shapes()
-            .filter(|shape| stencilcraft_ui_egui::is_selectable(shape))
-            .filter(|shape| matches(&self.shape_colours(shape.id)))
-            .map(|shape| shape.id)
-            .collect();
-        for id in &self.selected_shapes {
-            if !ids.contains(id) {
-                ids.push(*id);
-            }
-        }
-        let count = ids.len();
-        let found_more = count > self.selected_shapes.len();
-        self.select_exact(ids);
-        self.status = if found_more {
-            format!("selected {count} similar shape(s)")
-        } else {
-            "no other shape looks like the selection".to_string()
-        };
-    }
-
     /// Make the Geometry tree follow the shape selection made elsewhere (the canvas):
     /// select those shapes' rows and open the groups that hold them.
     fn sync_geometry_with_selection(&mut self) {
@@ -7073,133 +6977,6 @@ impl StencilApp {
                 }));
                 self.op_selection = Selection::default();
             }
-        }
-    }
-
-    /// Bulk "new operation" actions: confirm first when the affected shape
-    /// count exceeds `UserPrefs.bulk_confirm_threshold` (D-07).
-    fn request_bulk(&mut self, kind: BulkKind) {
-        let shapes = self.selected_shapes.clone();
-        if shapes.is_empty() {
-            self.status = "select shapes first".to_string();
-            return;
-        }
-        if shapes.len() as u32 > self.prefs.bulk_confirm_threshold {
-            self.pending_bulk = Some(PendingBulk { kind, shapes });
-            self.bulk_dialog_open = true;
-        } else {
-            self.run_bulk(kind, &shapes);
-        }
-    }
-
-    fn run_bulk(&mut self, kind: BulkKind, shapes: &[u64]) {
-        let plans = kind.plan(shapes);
-        for (name, color, members) in plans {
-            self.run_command(Command::Document(DocumentCommand::OperationCreate {
-                name,
-                kind: stencilcraft_doc::OperationKind::Cut,
-                settings: Default::default(),
-                color,
-                icon: Some(operations::OperationPreset::Cut.icon_name().to_string()),
-                members,
-            }));
-            self.adopt_profile_colour_of_last_operation();
-        }
-        self.status = format!("created {} operation(s)", kind.plan(shapes).len());
-    }
-
-    /// A new operation that matches a profile (its kind and settings) is linked to it, so
-    /// it takes the profile's colour and the canvas, swatch and chips agree with the link.
-    /// An operation created with a colour of its own keeps it.
-    fn adopt_profile_colour_of_last_operation(&mut self) {
-        let Some(op) = self.engine.doc.operations.last() else {
-            return;
-        };
-        if op.color.is_some() {
-            return;
-        }
-        let Some(profile) = operations::matching_profile(op, &self.prefs.profiles) else {
-            return;
-        };
-        let (id, color) = (op.id, profile.color.clone());
-        self.run_command(Command::Document(DocumentCommand::OperationSetColor {
-            id,
-            color: Some(color),
-        }));
-    }
-
-    /// The "Choose an operation" dialog (OP-07).
-    fn assign_operation_dialog(&mut self, ui: &mut egui::Ui) {
-        if !self.assign_dialog {
-            return;
-        }
-        let ops: Vec<(u64, String, bool)> = self
-            .engine
-            .doc
-            .operations
-            .iter()
-            .map(|op| (op.id, op.name.clone(), op.locked))
-            .collect();
-        let mut chosen = None;
-        let mut open = self.assign_dialog;
-        let shown = Dialog::new("Choose an operation")
-            .opened(Bind::bound(&mut open))
-            .buttons([FooterButton::new("Cancel", DialogRole::Cancel)])
-            .show(ui, |ui, _| {
-                let _ = Text::new("Choose an operation").show(ui);
-                for (id, name, locked) in &ops {
-                    if !*locked
-                        && Button::new(format!("Add to {name}"))
-                            .size(ControlSize::Sm)
-                            .show(ui)
-                            .clicked()
-                    {
-                        chosen = Some(*id);
-                    }
-                }
-            });
-        self.assign_dialog = open;
-        if let Some(id) = chosen {
-            self.run_command(Command::Document(DocumentCommand::OperationAddMembers {
-                id,
-                ids: self.selected_shapes.clone(),
-            }));
-            self.assign_dialog = false;
-        } else if shown.output.closed.is_some() {
-            self.assign_dialog = false;
-        }
-    }
-
-    /// The confirm gate for bulk creation over the threshold: "Create N
-    /// operations? Continue?" (D-07).
-    fn bulk_confirm_dialog(&mut self, ui: &mut egui::Ui) {
-        let Some(pending) = self.pending_bulk.clone() else {
-            return;
-        };
-        let n = pending.kind.plan(&pending.shapes).len();
-        let count = pending.shapes.len();
-        let mut open = self.bulk_dialog_open;
-        let shown = Dialog::new(format!("Create {n} operations?"))
-            .opened(Bind::bound(&mut open))
-            .buttons([
-                FooterButton::new("Continue", DialogRole::Accept),
-                FooterButton::new("Cancel", DialogRole::Cancel),
-            ])
-            .show(ui, |ui, _| {
-                Text::new(format!(
-                    "Create {n} operations over {count} shapes? Continue?"
-                ))
-                .shade(Shade::Muted)
-                .show(ui);
-            });
-        self.bulk_dialog_open = open;
-        if shown.output.picked == Some(0) {
-            let kind = pending.kind;
-            let shapes = pending.shapes.clone();
-            self.pending_bulk = None;
-            self.run_bulk(kind, &shapes);
-        } else if shown.output.closed.is_some() {
-            self.pending_bulk = None;
         }
     }
 
