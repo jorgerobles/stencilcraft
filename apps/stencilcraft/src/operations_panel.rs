@@ -1,8 +1,8 @@
 use crate::StencilApp;
 use crate::bulk::BulkKind;
 use crate::rows::{
-    EYE_COLUMN, Highlight, LINK_COLUMN, MembersDrag, NAME_COLUMN, OpKey, OpRowInfo, OpSource,
-    RowVisual, ShapesDrag, operation_icon,
+    EYE_COLUMN, Highlight, LINK_COLUMN, LOCK_COLUMN, MembersDrag, NAME_COLUMN, OpKey,
+    OpReorderDrag, OpRowInfo, OpSource, OpsDrag, RowVisual, ShapesDrag, operation_icon,
 };
 use craft_behavior::{EditEvent, IconId, Selection};
 use craft_theme::{ControlSize, Srgba};
@@ -188,8 +188,13 @@ impl StencilApp {
                     };
                     if let Some(ShapesDrag(ids)) = payload.get::<ShapesDrag>() {
                         self.add_shapes_to_operation(target, ids);
-                    } else if let Some(drag) = payload.get::<MembersDrag>() {
-                        self.move_members_to_operation(ui, drag, op, target);
+                    } else if let Some(drag) = payload.get::<OpsDrag>() {
+                        match drag {
+                            OpsDrag::Members(drag) => {
+                                self.move_members_to_operation(ui, drag, op, target);
+                            }
+                            OpsDrag::Reorder(drag) => self.reorder_operation(drag.id, target),
+                        }
                     }
                 }
                 CollectionEvent::Toggle(
@@ -227,6 +232,13 @@ impl StencilApp {
                                 self.detached_ops.insert(id);
                                 self.status = format!("unlinked operation {name}");
                             }
+                        } else if after.column == LOCK_COLUMN {
+                            self.run_command(Command::Document(
+                                DocumentCommand::OperationSetLocked {
+                                    id: op.id,
+                                    locked: after.on,
+                                },
+                            ));
                         }
                     }
                 }
@@ -257,12 +269,32 @@ impl StencilApp {
                 by_source.entry(from).or_default().push(shape);
             }
         }
-        for (from, ids) in by_source {
-            self.run_command(Command::Document(DocumentCommand::OperationMoveMembers {
-                from,
+        if by_source.is_empty() {
+            return;
+        }
+        // One command for the whole drop, so a single Undo restores every source.
+        let moves: Vec<(u64, Vec<u64>)> = by_source.into_iter().collect();
+        self.run_command(Command::Document(
+            DocumentCommand::OperationMoveMembersMany {
                 to: target,
-                ids,
+                moves,
                 copy,
+            },
+        ));
+    }
+
+    /// Drops a dragged operation row onto another: move it to the target's position.
+    fn reorder_operation(&mut self, from_id: u64, to_id: u64) {
+        let Some(from) = self.operation_index(from_id) else {
+            return;
+        };
+        let Some(to) = self.operation_index(to_id) else {
+            return;
+        };
+        if from != to {
+            self.run_command(Command::Document(DocumentCommand::OperationMove {
+                from,
+                to,
             }));
         }
     }
@@ -429,27 +461,33 @@ impl StencilApp {
             .id(list.list_id)
             .tree(true)
             // A member row drags onto another operation; shape rows from
-            // Geometry drop onto an operation to join it.
-            .drag_payload(|drag: &craft_ui::contract::ListDrag<OpKey>| {
-                let members: Vec<(u64, u64)> = drag
-                    .keys
-                    .iter()
-                    .filter_map(|key| match key {
-                        OpKey::Member { op, shape } => Some((*op, *shape)),
-                        OpKey::Op(_) => None,
-                    })
-                    .collect();
-                let grabbed = match drag.grabbed {
-                    OpKey::Member { op, shape } => Some((op, shape)),
-                    OpKey::Op(_) => None,
-                };
-                (!members.is_empty()).then_some(MembersDrag { members, grabbed })
-            })
+            // Geometry drop onto an operation to join it. An operation row
+            // drags to reorder the pass.
+            .drag_payload(
+                |drag: &craft_ui::contract::ListDrag<OpKey>| match drag.grabbed {
+                    OpKey::Member { .. } => {
+                        let members: Vec<(u64, u64)> = drag
+                            .keys
+                            .iter()
+                            .filter_map(|key| match key {
+                                OpKey::Member { op, shape } => Some((*op, *shape)),
+                                OpKey::Op(_) => None,
+                            })
+                            .collect();
+                        let grabbed = match drag.grabbed {
+                            OpKey::Member { op, shape } => Some((op, shape)),
+                            OpKey::Op(_) => None,
+                        };
+                        Some(OpsDrag::Members(MembersDrag { members, grabbed }))
+                    }
+                    OpKey::Op(id) => Some(OpsDrag::Reorder(OpReorderDrag { id })),
+                },
+            )
             .takes_drop(craft_ui::contract::DropKind::new::<ShapesDrag>(
                 craft_ui::contract::DropPlace::Onto,
                 move |_, at| onto_operation(at),
             ))
-            .takes_drop(craft_ui::contract::DropKind::new::<MembersDrag>(
+            .takes_drop(craft_ui::contract::DropKind::new::<OpsDrag>(
                 craft_ui::contract::DropPlace::Onto,
                 move |_, at| onto_operation(at),
             ))
@@ -459,6 +497,7 @@ impl StencilApp {
             .columns(vec![
                 ColumnSpec::toggle(EYE_COLUMN, "Visibility", ToggleColumn::default()),
                 ColumnSpec::toggle(LINK_COLUMN, "Link", ToggleColumn::default()),
+                ColumnSpec::toggle(LOCK_COLUMN, "Lock", ToggleColumn::default()),
                 ColumnSpec::new(NAME_COLUMN, "Name", craft_behavior::ColumnWidth::fill(1.0)),
             ])
             .show_items(ui, list.source, &mut |key, icx| {
@@ -531,8 +570,8 @@ impl StencilApp {
         }
     }
 
-    /// Eye state, link state and link toggle name of a row; members carry neither toggle.
-    fn operation_toggle_state(&self, key: &OpKey) -> (bool, bool, String) {
+    /// Eye, link, lock state and link toggle name of a row; members carry no toggles.
+    fn operation_toggle_state(&self, key: &OpKey) -> (bool, bool, bool, String) {
         let doc = &self.engine.doc;
         match *key {
             OpKey::Op(id) => doc
@@ -548,6 +587,7 @@ impl StencilApp {
                     (
                         op.visible,
                         profile.is_some(),
+                        op.locked,
                         match profile {
                             Some(name) => {
                                 format!("Unlink Profile {name}")
@@ -561,7 +601,7 @@ impl StencilApp {
                     )
                 })
                 .unwrap_or_default(),
-            OpKey::Member { .. } => (false, false, String::new()),
+            OpKey::Member { .. } => (false, false, false, String::new()),
         }
     }
 
@@ -574,19 +614,22 @@ impl StencilApp {
         hits: &'a OpHits,
     ) -> ListRow<'a> {
         let doc = &self.engine.doc;
-        let (eye, linked, link_name) = self.operation_toggle_state(key);
-        // Only operations carry the enable (eye) and link toggles;
+        let (eye, linked, locked, link_name) = self.operation_toggle_state(key);
+        // Only operations carry the enable (eye), link and lock toggles;
         // a member row is the shape and its remove button.
         if matches!(*key, OpKey::Op(_)) {
-            row = row.toggle(ToggleCell::eye(EYE_COLUMN, eye)).toggle(
-                ToggleCell::new(
-                    LINK_COLUMN,
-                    ToggleFace::icons(IconId::new("link"), IconId::new("unlink")),
-                    ToggleState::of(linked),
-                    link_name,
+            row = row
+                .toggle(ToggleCell::eye(EYE_COLUMN, eye))
+                .toggle(
+                    ToggleCell::new(
+                        LINK_COLUMN,
+                        ToggleFace::icons(IconId::new("link"), IconId::new("unlink")),
+                        ToggleState::of(linked),
+                        link_name,
+                    )
+                    .always_visible(),
                 )
-                .always_visible(),
-            );
+                .toggle(ToggleCell::lock(LOCK_COLUMN, locked));
         }
         if let OpKey::Op(id) = *key
             && let Some(op) = doc.operations.iter().find(|op| op.id == id)
@@ -886,6 +929,22 @@ mod tests {
         assert_eq!(app.engine.doc.operations[0].id, second);
         assert_eq!(app.current_operation_id(), Some(first));
         assert_eq!(app.selected_operation_ids(), vec![first]);
+    }
+
+    #[test]
+    fn dropping_an_operation_row_reorders_the_pass_order() {
+        let mut app = app_with_operations();
+        let first = app.engine.doc.operations[0].id;
+        let second = app.engine.doc.operations[1].id;
+        assert_ne!(first, second);
+
+        app.reorder_operation(second, first);
+
+        assert_eq!(
+            app.engine.doc.operations[0].id, second,
+            "the dropped operation moved above the target"
+        );
+        assert_eq!(app.engine.doc.operations[1].id, first);
     }
 
     #[test]

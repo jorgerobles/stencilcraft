@@ -5,6 +5,7 @@ use eframe::egui;
 /// The eye column of the Layers panel's lists.
 pub(crate) const EYE_COLUMN: craft_behavior::ColumnKey = craft_behavior::ColumnKey::new("eye");
 pub(crate) const LINK_COLUMN: craft_behavior::ColumnKey = craft_behavior::ColumnKey::new("link");
+pub(crate) const LOCK_COLUMN: craft_behavior::ColumnKey = craft_behavior::ColumnKey::new("lock");
 pub(crate) const NAME_COLUMN: craft_behavior::ColumnKey = craft_behavior::ColumnKey::new("name");
 
 /// Stable key for one row of the geometry tree panel.
@@ -153,6 +154,19 @@ pub(crate) struct MembersDrag {
     /// The row the pointer grabbed: a Shift drag copies just this one, since Shift
     /// on the press also extends the selection.
     pub(crate) grabbed: Option<(u64, u64)>,
+}
+
+/// An operation row drag that reorders it in the pass order.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OpReorderDrag {
+    pub(crate) id: u64,
+}
+
+/// What an Operations row drag carries: member rows move members, operation rows reorder.
+#[derive(Clone, Debug)]
+pub(crate) enum OpsDrag {
+    Members(MembersDrag),
+    Reorder(OpReorderDrag),
 }
 
 /// Which operation-tag control opened the geometry tag menu.

@@ -10,7 +10,7 @@ use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
 use eframe::egui;
 
-use crate::rows::GeoKey;
+use crate::rows::{GeoKey, OpKey};
 use crate::{StencilApp, new_doc};
 
 /// The most documents open at once.
@@ -22,6 +22,7 @@ pub const MAX_TABS: usize = 32;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct GeoState {
     selection: Selection<GeoKey>,
+    op_selection: Selection<OpKey>,
     synced: Vec<u64>,
     open_groups: BTreeSet<u64>,
     entered: Option<u64>,
@@ -130,6 +131,8 @@ impl StencilApp {
             last_board: self.last_board,
         };
         self.set_selection([]);
+        // The operation selection went into the slot with the rest of the tab state.
+        self.op_selection = Selection::default();
         slot
     }
 
@@ -137,15 +140,17 @@ impl StencilApp {
     fn take_geo_state(&mut self) -> GeoState {
         GeoState {
             selection: std::mem::take(&mut self.geo_selection),
+            op_selection: std::mem::take(&mut self.op_selection),
             synced: std::mem::take(&mut self.geo_synced),
             open_groups: std::mem::take(&mut self.open_geo_groups),
             entered: self.entered_group.take(),
         }
     }
 
-    /// Start a document with no Geometry tree state carried over from the previous one.
+    /// Start a document with no Geometry tree or operation selection carried over.
     pub(crate) fn reset_geo_state(&mut self) {
         self.geo_selection = Selection::default();
+        self.op_selection = Selection::default();
         self.geo_synced.clear();
         self.open_geo_groups.clear();
         self.entered_group = None;
@@ -162,6 +167,7 @@ impl StencilApp {
         self.view_initialized = slot.view_initialized;
         self.last_board = slot.last_board;
         self.geo_selection = slot.geo.selection;
+        self.op_selection = slot.geo.op_selection;
         self.geo_synced = slot.geo.synced;
         self.open_geo_groups = slot.geo.open_groups;
         self.entered_group = slot.geo.entered;
@@ -616,5 +622,53 @@ mod tests {
         assert!(app.open_geo_groups.contains(&group));
         assert_eq!(app.geo_selection.items, vec![GeoKey::Shape(1)]);
         assert_eq!(app.selected_shapes, vec![1]);
+    }
+
+    #[test]
+    fn operation_selection_is_scoped_to_its_tab() {
+        let mut app = StencilApp::new(None);
+        add_rect(&mut app);
+        app.run_command(Command::Document(DocumentCommand::OperationCreate {
+            name: "second".to_string(),
+            kind: stencilcraft_doc::OperationKind::Cut,
+            settings: Default::default(),
+            color: None,
+            icon: None,
+            members: vec![1],
+        }));
+        let first = app.tabs.active;
+        let first_op = app.engine.doc.operations.last().map_or(0, |op| op.id);
+        app.op_selection = Selection::new(
+            vec![OpKey::Op(first_op)],
+            Some(OpKey::Op(first_op)),
+            Some(OpKey::Op(first_op)),
+        );
+
+        // A second tab starts with its own, empty operation selection.
+        assert!(app.tab_for_new_document());
+        let second = app.tabs.active;
+        assert_ne!(first, second);
+        assert!(
+            app.op_selection.items.is_empty(),
+            "a new tab starts with no operation selection"
+        );
+
+        // Select a different operation id in the second tab, so a leak would show.
+        add_rect(&mut app);
+        let second_op = app.engine.doc.operations[0].id;
+        assert_ne!(second_op, first_op, "the tabs use different operation ids");
+        app.op_selection = Selection::new(
+            vec![OpKey::Op(second_op)],
+            Some(OpKey::Op(second_op)),
+            Some(OpKey::Op(second_op)),
+        );
+
+        app.switch_tab(first);
+        assert_eq!(
+            app.op_selection.items,
+            vec![OpKey::Op(first_op)],
+            "the first tab's operation selection came back"
+        );
+        assert_eq!(app.op_selection.lead, Some(OpKey::Op(first_op)));
     }
 }
