@@ -256,6 +256,8 @@ impl StencilApp {
             flow: stencilcraft_doc::TextFlow::Straight,
             letters: Vec::new(),
             transform: stencilcraft_doc::IDENTITY_TRANSFORM,
+            wrap_width_mm: None,
+            underline: false,
         }
     }
 
@@ -1196,6 +1198,30 @@ mod flow_tests {
             tall.height() > tall.width() && wide.width() > wide.height(),
             "{wide:?} → {tall:?}"
         );
+    }
+
+    #[test]
+    fn type_menu_glyphs_insert_at_caret_or_append_to_selected_live_text() {
+        let mut app = StencilApp::new(None);
+        app.text_family = stencilcraft_engine::text::SINGLE_LINE_FAMILY.to_string();
+        app.begin_text_at(Point::new(10.0, 40.0));
+        app.text_insert("AB");
+        let active = app.text_session.as_mut().expect("text session");
+        let id = active.id.expect("text object");
+        active.caret = 1;
+        app.handle_menu_action(crate::TopMenuAction::InsertGlyph('©'));
+        assert_eq!(app.session_text(), "A©B");
+        app.handle_menu_action(crate::TopMenuAction::InsertGlyph('\u{2003}'));
+        assert_eq!(app.session_text(), "A©\u{2003}B");
+        app.end_text_session();
+        app.set_selection([id]);
+        app.handle_menu_action(crate::TopMenuAction::InsertGlyph('•'));
+        assert_eq!(
+            app.text_spec_of(id).expect("live text").text,
+            "A©\u{2003}B•"
+        );
+        assert!(app.engine.undo());
+        assert_eq!(app.text_spec_of(id).expect("live text").text, "A©\u{2003}B");
     }
 
     #[test]

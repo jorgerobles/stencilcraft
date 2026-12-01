@@ -14,6 +14,9 @@ use craft_i18n::Lang;
 use craft_keymap::{Chord, Key, Mods};
 use craft_ui::fonts::{I18nScripts, UiFonts};
 use craft_ui::runtime::InstallSpec;
+use craft_ui::runtime::commands::{
+    AppCatalog, Binding, CommandDef, CommandInput, CommandKind, Dispatch, FirePhase, Scope,
+};
 use craft_ui::runtime::env::{Direction, SystemReader};
 use craft_ui::runtime::focus::{EditSet, KeyUse};
 use craft_ui::runtime::frame::FrameInput;
@@ -47,6 +50,54 @@ fn host_for(lang: Lang) -> Arc<Host> {
     let next = Arc::new(base.with_lang(lang));
     *guard = Some((lang, Arc::clone(&next)));
     next
+}
+
+/// The rail's existing tool table is also the source of command metadata. Register the
+/// labels/icons/chords with the command board without moving legacy key dispatch yet.
+pub(crate) fn tool_catalog(lang: Lang) -> Option<AppCatalog> {
+    static CACHED: Mutex<Option<(Lang, Option<AppCatalog>)>> = Mutex::new(None);
+    let mut guard = CACHED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((cached_lang, catalog)) = guard.as_ref()
+        && *cached_lang == lang
+    {
+        return catalog.clone();
+    }
+    let generation = crate::i18n::languages()
+        .iter()
+        .position(|entry| entry.lang == lang)
+        .unwrap_or(0) as u64;
+    let build = || -> Result<AppCatalog, String> {
+        let mut defs = Vec::new();
+        for (_, tools) in crate::TOOL_GROUPS {
+            for (tool, label, shortcut) in *tools {
+                let mut def =
+                    CommandDef::new(tool.command_id(), crate::i18n::t(label), Scope::app())
+                        .with_icon(tool.icon_name())
+                        .with_kind(CommandKind::Tool {
+                            group: Some("stencilcraft.editor".to_owned()),
+                        })
+                        .with_dispatch(Dispatch::App);
+                if let Some(shortcut) = shortcut {
+                    // Preserve the old advertised shortcut. Its raw key handler remains the owner.
+                    let binding = Binding::parse(shortcut).map_err(|e| e.to_string())?;
+                    def = def.with_default(binding);
+                }
+                defs.push(def);
+            }
+        }
+        AppCatalog::new(defs, generation).map_err(|e| e.to_string())
+    };
+    let catalog = match build() {
+        Ok(catalog) => Some(catalog),
+        Err(error) => {
+            eprintln!("could not register StencilCraft tool commands: {error}");
+            None
+        }
+    };
+    *guard = Some((lang, catalog.clone()));
+    catalog
 }
 
 fn ui_fonts_for(lang: Lang) -> UiFonts<'static> {
@@ -99,7 +150,10 @@ pub fn install_fonts(ctx: &egui::Context, lang: Lang) {
 
 /// Before each frame, from `raw_input_hook`: the app's theme as the runtime's root, and its host.
 /// StencilCraft binds neither F6 nor Tab, so no framework binding is unbound.
-pub fn before_input(ctx: &egui::Context, theme: stencilcraft_ui_egui::ColorTheme) {
+pub fn before_input(
+    ctx: &egui::Context,
+    theme: stencilcraft_ui_egui::ColorTheme,
+) -> Option<crate::ActiveTool> {
     let lang = crate::i18n::current();
     let rtl = crate::i18n::is_rtl_lang(lang);
     let dir = if rtl { Direction::Rtl } else { Direction::Ltr };
@@ -108,9 +162,23 @@ pub fn before_input(ctx: &egui::Context, theme: stencilcraft_ui_egui::ColorTheme
             style.right_to_left = rtl;
         }
     });
-    embed::before_input(ctx, |_output| {
-        FrameInput::new(stencilcraft_ui_egui::root_env(theme).direction(dir)).host(host_for(lang))
+    let mut tool = None;
+    embed::before_input(ctx, |output| {
+        tool = output.fired.into_iter().rev().find_map(|fired| {
+            if fired.phase == FirePhase::Press {
+                crate::ActiveTool::from_command_id(&fired.command.id)
+            } else {
+                None
+            }
+        });
+        let mut input = FrameInput::new(stencilcraft_ui_egui::root_env(theme).direction(dir))
+            .host(host_for(lang));
+        if let Some(catalog) = tool_catalog(lang) {
+            input = input.commands(CommandInput::new().catalog(catalog));
+        }
+        input
     });
+    tool
 }
 
 /// Each pass, first in `ui`: hands the runtime the native window.

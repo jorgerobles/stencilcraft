@@ -24,12 +24,12 @@ use craft_ui::menu::Menu;
 use craft_ui::patterns::panels::Inspector;
 use craft_ui::pickers::{ReferencePoint, Select};
 use craft_ui::primitives::IconSpec;
+use craft_ui::rails::{LastUsed, RailTool, ToolSlot};
 use craft_ui::sections::{Panel, Section};
 use craft_ui::text::{NumberField, TextField};
 use craft_ui::value_drag::{Slider, SliderScale};
 use panels::LocaleNumbers;
 use std::sync::Arc;
-use tool_rail::{LastUsed, RailTool, ToolSlot};
 
 use craft_behavior::EditEvent;
 use craft_behavior::dock::SplitSize;
@@ -708,7 +708,17 @@ pub fn drag_box(
 }
 
 /// Interactive canvas tools in the left `ToolRail`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    craft_ui::contract::MemoProps,
+    craft_ui::contract::PlainData,
+)]
 pub enum ActiveTool {
     #[default]
     Select,
@@ -739,6 +749,66 @@ pub enum ActiveTool {
 }
 
 impl ActiveTool {
+    /// Stable app-scope command id for use by the framework's tool surfaces.
+    pub fn command_id(self) -> &'static str {
+        match self {
+            Self::Select => "stencilcraft.tool.select",
+            Self::DirectSelect => "stencilcraft.tool.direct-select",
+            Self::ConvertPoint => "stencilcraft.tool.convert-point",
+            Self::BoxSelect => "stencilcraft.tool.box-select",
+            Self::LassoSelect => "stencilcraft.tool.lasso-select",
+            Self::Pen => "stencilcraft.tool.pen",
+            Self::Line => "stencilcraft.tool.line",
+            Self::Polyline => "stencilcraft.tool.polyline",
+            Self::Curve => "stencilcraft.tool.curve",
+            Self::Arc => "stencilcraft.tool.arc",
+            Self::Freehand => "stencilcraft.tool.freehand",
+            Self::SmoothFreehand => "stencilcraft.tool.smooth-freehand",
+            Self::Knife => "stencilcraft.tool.knife",
+            Self::Eraser => "stencilcraft.tool.eraser",
+            Self::Rect => "stencilcraft.tool.rect",
+            Self::RoundedRect => "stencilcraft.tool.rounded-rect",
+            Self::Ellipse => "stencilcraft.tool.ellipse",
+            Self::Polygon => "stencilcraft.tool.polygon",
+            Self::Star => "stencilcraft.tool.star",
+            Self::Text => "stencilcraft.tool.text",
+            Self::TraceImage => "stencilcraft.tool.trace-image",
+            Self::Hand => "stencilcraft.tool.hand",
+            Self::Zoom => "stencilcraft.tool.zoom",
+            Self::Measure => "stencilcraft.tool.measure",
+        }
+    }
+
+    pub fn from_command_id(id: &str) -> Option<Self> {
+        match id {
+            "stencilcraft.tool.select" => Some(Self::Select),
+            "stencilcraft.tool.direct-select" => Some(Self::DirectSelect),
+            "stencilcraft.tool.convert-point" => Some(Self::ConvertPoint),
+            "stencilcraft.tool.box-select" => Some(Self::BoxSelect),
+            "stencilcraft.tool.lasso-select" => Some(Self::LassoSelect),
+            "stencilcraft.tool.pen" => Some(Self::Pen),
+            "stencilcraft.tool.line" => Some(Self::Line),
+            "stencilcraft.tool.polyline" => Some(Self::Polyline),
+            "stencilcraft.tool.curve" => Some(Self::Curve),
+            "stencilcraft.tool.arc" => Some(Self::Arc),
+            "stencilcraft.tool.freehand" => Some(Self::Freehand),
+            "stencilcraft.tool.smooth-freehand" => Some(Self::SmoothFreehand),
+            "stencilcraft.tool.knife" => Some(Self::Knife),
+            "stencilcraft.tool.eraser" => Some(Self::Eraser),
+            "stencilcraft.tool.rect" => Some(Self::Rect),
+            "stencilcraft.tool.rounded-rect" => Some(Self::RoundedRect),
+            "stencilcraft.tool.ellipse" => Some(Self::Ellipse),
+            "stencilcraft.tool.polygon" => Some(Self::Polygon),
+            "stencilcraft.tool.star" => Some(Self::Star),
+            "stencilcraft.tool.text" => Some(Self::Text),
+            "stencilcraft.tool.trace-image" => Some(Self::TraceImage),
+            "stencilcraft.tool.hand" => Some(Self::Hand),
+            "stencilcraft.tool.zoom" => Some(Self::Zoom),
+            "stencilcraft.tool.measure" => Some(Self::Measure),
+            _ => None,
+        }
+    }
+
     pub fn icon(self) -> IconId {
         IconId::new(self.icon_name())
     }
@@ -824,71 +894,82 @@ impl ActiveTool {
     }
 }
 
+/// The app's tool groups and command metadata, independent of the rail widget.
+type ToolSpec = (ActiveTool, &'static str, Option<&'static str>);
+
+pub(crate) const TOOL_GROUPS: &[(u32, &[ToolSpec])] = &[
+    (
+        0,
+        &[
+            (ActiveTool::Select, "Select", Some("V")),
+            (ActiveTool::DirectSelect, "Direct Select (Nodes)", Some("A")),
+            (ActiveTool::ConvertPoint, "Convert Anchor Point", Some("X")),
+        ],
+    ),
+    (
+        1,
+        &[
+            (ActiveTool::BoxSelect, "Box Select", Some("M")),
+            (ActiveTool::LassoSelect, "Lasso Select", Some("L")),
+        ],
+    ),
+    (
+        2,
+        &[
+            (ActiveTool::Pen, "Pen (Draw Path)", Some("P")),
+            (ActiveTool::Line, "Line", Some("\\")),
+            (ActiveTool::Polyline, "Polyline", None),
+            (ActiveTool::Curve, "Curve", None),
+            (ActiveTool::Arc, "Arc", None),
+        ],
+    ),
+    (
+        3,
+        &[
+            (ActiveTool::Rect, "Rectangle", Some("R")),
+            (ActiveTool::RoundedRect, "Rounded Rectangle", Some("U")),
+            (ActiveTool::Ellipse, "Ellipse", Some("O")),
+            (ActiveTool::Polygon, "Polygon", Some("G")),
+            (ActiveTool::Star, "Star", Some("S")),
+        ],
+    ),
+    (
+        7,
+        &[
+            (ActiveTool::Freehand, "Freehand", Some("N")),
+            (ActiveTool::SmoothFreehand, "Smooth Freehand", None),
+        ],
+    ),
+    (8, &[(ActiveTool::Eraser, "Eraser", Some("E"))]),
+    (9, &[(ActiveTool::Knife, "Knife", Some("K"))]),
+    (4, &[(ActiveTool::Text, "Text Lettering", Some("T"))]),
+    (
+        5,
+        &[(ActiveTool::TraceImage, "Trace Image Silhouette", Some("I"))],
+    ),
+    (
+        6,
+        &[
+            (ActiveTool::Hand, "Hand (Pan)", Some("H")),
+            (ActiveTool::Zoom, "Zoom", Some("Z")),
+        ],
+    ),
+    (10, &[(ActiveTool::Measure, "Measure", None)]),
+];
+
 fn build_tool_slots() -> Vec<ToolSlot<ActiveTool>> {
-    // Each tool's rail icon is its `ActiveTool::icon`, as before.
-    let tool = |t: ActiveTool, label: &str| RailTool::new(t, t.icon(), i18n::t(label));
-    vec![
-        ToolSlot::new(
-            0,
-            vec![
-                tool(ActiveTool::Select, "Select").shortcut("V"),
-                tool(ActiveTool::DirectSelect, "Direct Select (Nodes)").shortcut("A"),
-                tool(ActiveTool::ConvertPoint, "Convert Anchor Point").shortcut("X"),
-            ],
-        ),
-        ToolSlot::new(
-            1,
-            vec![
-                tool(ActiveTool::BoxSelect, "Box Select").shortcut("M"),
-                tool(ActiveTool::LassoSelect, "Lasso Select").shortcut("L"),
-            ],
-        ),
-        ToolSlot::new(
-            2,
-            vec![
-                tool(ActiveTool::Pen, "Pen (Draw Path)").shortcut("P"),
-                tool(ActiveTool::Line, "Line").shortcut("\\"),
-                tool(ActiveTool::Polyline, "Polyline"),
-                tool(ActiveTool::Curve, "Curve"),
-                tool(ActiveTool::Arc, "Arc"),
-            ],
-        ),
-        ToolSlot::new(
-            3,
-            vec![
-                tool(ActiveTool::Rect, "Rectangle").shortcut("R"),
-                tool(ActiveTool::RoundedRect, "Rounded Rectangle").shortcut("U"),
-                tool(ActiveTool::Ellipse, "Ellipse").shortcut("O"),
-                tool(ActiveTool::Polygon, "Polygon").shortcut("G"),
-                tool(ActiveTool::Star, "Star").shortcut("S"),
-            ],
-        ),
-        ToolSlot::new(
-            7,
-            vec![
-                tool(ActiveTool::Freehand, "Freehand").shortcut("N"),
-                tool(ActiveTool::SmoothFreehand, "Smooth Freehand"),
-            ],
-        ),
-        ToolSlot::new(8, vec![tool(ActiveTool::Eraser, "Eraser").shortcut("E")]),
-        ToolSlot::new(9, vec![tool(ActiveTool::Knife, "Knife").shortcut("K")]),
-        ToolSlot::new(
-            4,
-            vec![tool(ActiveTool::Text, "Text Lettering").shortcut("T")],
-        ),
-        ToolSlot::new(
-            5,
-            vec![tool(ActiveTool::TraceImage, "Trace Image Silhouette").shortcut("I")],
-        ),
-        ToolSlot::new(
-            6,
-            vec![
-                tool(ActiveTool::Hand, "Hand (Pan)").shortcut("H"),
-                tool(ActiveTool::Zoom, "Zoom").shortcut("Z"),
-            ],
-        ),
-        ToolSlot::new(10, vec![tool(ActiveTool::Measure, "Measure")]),
-    ]
+    TOOL_GROUPS
+        .iter()
+        .map(|(slot, tools)| {
+            ToolSlot::new(
+                *slot,
+                tools
+                    .iter()
+                    .map(|(tool, _, _)| RailTool::new(*tool, tool.command_id()))
+                    .collect(),
+            )
+        })
+        .collect()
 }
 
 /// Menu items in the integrated window title bar.
@@ -938,6 +1019,7 @@ pub enum TopMenuAction {
     SetStyle(CutStyle),
     PlaceText,
     EditText,
+    InsertGlyph(char),
     /// Type › Create Outlines: selected text becomes plain paths.
     TextToOutlines,
     /// Type › Ungroup to Letters: each selected text splits into one text per letter.
@@ -1188,14 +1270,80 @@ fn machine_paths(doc: &stencilcraft_doc::Document) -> Vec<Vec<(f64, f64)>> {
     paths
 }
 
+fn print_usage() {
+    println!("stencilcraft — desktop app");
+    println!(
+        "usage: stencilcraft [--control PORT] [FILE.{}]",
+        stencilcraft_doc::FORMAT_EXTENSION
+    );
+}
+
+fn early_help_query(argv: &[std::ffi::OsString]) -> bool {
+    matches!(argv, [only] if matches!(only.to_str(), Some("--help" | "-h")))
+}
+
+/// Preserves the Launcher's `--` separator when forwarding arguments to `parse_cli_args`.
+fn forwarded_args(launch: &launch_profile::Launch) -> Vec<std::ffi::OsString> {
+    launch.passthrough_args_with_launcher_separator()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CliAction {
+    Help,
+    Run {
+        control_port: Option<u16>,
+        open_path: Option<String>,
+    },
+}
+
+fn parse_cli_args(args: &[std::ffi::OsString], nightly: bool) -> Result<CliAction, String> {
+    let mut control_port: Option<u16> = None;
+    let mut open_path: Option<String> = None;
+    let mut iter = args.iter();
+    let mut files_only = false;
+    while let Some(arg) = iter.next() {
+        if files_only {
+            if arg == "--" {
+                continue;
+            }
+            if !nightly || open_path.is_none() {
+                open_path = Some(arg.to_string_lossy().into_owned());
+            }
+            continue;
+        }
+        match arg.to_str() {
+            Some("--") => files_only = true,
+            Some("--control") => {
+                let port = iter
+                    .next()
+                    .ok_or_else(|| "--control needs a port".to_string())?;
+                control_port = Some(
+                    port.to_string_lossy()
+                        .parse()
+                        .map_err(|_| "--control needs a numeric port".to_string())?,
+                );
+            }
+            Some("-h" | "--help") => return Ok(CliAction::Help),
+            _ => {
+                if !nightly || open_path.is_none() {
+                    open_path = Some(arg.to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    if nightly && control_port.is_some() {
+        return Err("StencilCraft Nightly does not open the automation control server".into());
+    }
+    Ok(CliAction::Run {
+        control_port,
+        open_path,
+    })
+}
+
 fn main() -> Result<(), String> {
     let argv: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    // Plain `--version`, or the Launcher's `--launch-profile nightly-v1 --profile-root <dir>
-    // --version`: answered before logging, root validation, or any window.
-    if build_flavor::version_query(&argv)
-        || (build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1
-            && launch_profile::version_query(&argv))
-    {
+    // Plain `--version` or `--help` are answered before logging, root validation, or any window.
+    if build_flavor::version_query(&argv) {
         println!(
             "{}",
             build_flavor::version_line(
@@ -1206,27 +1354,38 @@ fn main() -> Result<(), String> {
         );
         return Ok(());
     }
+    if early_help_query(&argv) {
+        print_usage();
+        return Ok(());
+    }
 
-    let launch = launch_profile::parse(argv)
-        .and_then(|launch| {
-            build_flavor::require_profile(build_flavor::COMPILED, &launch.profile)?;
-            launch_profile::prepare(launch, |root| {
-                launch_profile::validate_root(
-                    root,
-                    |key| std::env::var_os(key),
-                    std::env::current_exe().ok().as_deref(),
-                )
-            })
-        })
-        .map_err(|error| {
-            eprintln!("StencilCraft launch profile: {error}");
-            error
-        })?;
-    let nightly = launch.profile.is_nightly();
-    launch_profile::install(launch.profile).map_err(|error| {
+    let launch = launch_profile::prepare_launch(build_flavor::COMPILED, argv).map_err(|error| {
         eprintln!("StencilCraft launch profile: {error}");
-        error
+        error.to_string()
     })?;
+    if launch.is_version_query() {
+        println!(
+            "{}",
+            build_flavor::version_line(
+                build_flavor::COMPILED,
+                build_flavor::STABLE_VERSION_LINE,
+                build_flavor::VERSION,
+            )
+        );
+        return Ok(());
+    }
+    let nightly = launch.profile.is_nightly();
+
+    let (control_port, open_path) = match parse_cli_args(&forwarded_args(&launch), nightly)? {
+        CliAction::Help => {
+            print_usage();
+            return Ok(());
+        }
+        CliAction::Run {
+            control_port,
+            open_path,
+        } => (control_port, open_path),
+    };
 
     let mut session = nightly_session::shared();
     let mut previous_unclean = false;
@@ -1247,47 +1406,6 @@ fn main() -> Result<(), String> {
             }
             Err(error) => {
                 log::warn!("Nightly session state unavailable: {error}");
-            }
-        }
-    }
-
-    let mut control_port: Option<u16> = None;
-    let mut open_path: Option<String> = None;
-    if nightly {
-        // Nightly's first argument is the `--` separator from `launch_profile::parse`;
-        // everything after it is a file name, never an option.
-        if let Some(first) = launch.args.get(1) {
-            open_path = Some(first.to_string_lossy().into_owned());
-        }
-    } else {
-        let mut args = launch.args.into_iter();
-        let mut files_only = false;
-        while let Some(arg) = args.next() {
-            if files_only {
-                open_path = Some(arg.to_string_lossy().into_owned());
-                continue;
-            }
-            match arg.to_str() {
-                Some("--") => files_only = true,
-                Some("--control") => {
-                    let port = args
-                        .next()
-                        .ok_or_else(|| "--control needs a port".to_string())?;
-                    control_port = Some(
-                        port.to_string_lossy()
-                            .parse()
-                            .map_err(|_| "--control needs a numeric port".to_string())?,
-                    );
-                }
-                Some("-h" | "--help") => {
-                    println!("stencilcraft — desktop app");
-                    println!(
-                        "usage: stencilcraft [--control PORT] [FILE.{}]",
-                        stencilcraft_doc::FORMAT_EXTENSION
-                    );
-                    return Ok(());
-                }
-                _ => open_path = Some(arg.to_string_lossy().into_owned()),
             }
         }
     }
@@ -1730,7 +1848,8 @@ pub struct StencilApp {
     pub last_drag_delta: egui::Vec2,
     pub send: SendTab,
     pub active_tool: ActiveTool,
-    pub rail_last_used: LastUsed<ActiveTool>,
+    pub rail_last_used: Tracked<LastUsed<ActiveTool>>,
+    rail_slots: Tracked<Vec<ToolSlot<ActiveTool>>>,
     pub path_selection: PathSelection,
     pub bezier_gesture_base: Option<(u64, Vec<EditSubpath>)>,
     pub bezier_live_path: Option<(u64, stencilcraft_geom::BezPath)>,
@@ -2092,7 +2211,8 @@ impl StencilApp {
             last_drag_delta: egui::Vec2::ZERO,
             send: SendTab::default(),
             active_tool: ActiveTool::Select,
-            rail_last_used: LastUsed::default(),
+            rail_last_used: Tracked::new(LastUsed::default()),
+            rail_slots: Tracked::new(build_tool_slots()),
             path_selection: PathSelection::default(),
             bezier_gesture_base: None,
             bezier_live_path: None,
@@ -4699,6 +4819,7 @@ impl StencilApp {
                 self.status = "click the page where the text starts".to_string();
             }
             TopMenuAction::EditText => self.edit_selected_text(),
+            TopMenuAction::InsertGlyph(glyph) => self.insert_glyph(&glyph.to_string()),
             TopMenuAction::TextToOutlines => {
                 let ids: Vec<u64> = self.selected_text_ids().collect();
                 if !ids.is_empty() {
@@ -5472,6 +5593,16 @@ impl StencilApp {
             inspector = inspector.kind(kind);
         }
         let _ = inspector.show(ui, |ui, _| {
+            if !self.send_mode {
+                // Inspector's native Panel already scrolls. Keep the same regular body inset
+                // without nesting an egui scroll area and frame inside it.
+                craft_ui::layout_components::Stack::new()
+                    .pad(craft_ui::contract::Pad::Regular)
+                    .fill_width()
+                    .show(ui, |ui, _| self.inspector(ui));
+                return;
+            }
+            // Leave the independent Send pane layout unchanged.
             // `Inspector` uses `Pad::None` for its body while its header uses `Pad::Regular`.
             // Inset the scrolled body with the same `space.pad.regular` token so text and
             // sections never sit flush against the panel edge.
@@ -8158,7 +8289,9 @@ impl eframe::App for StencilApp {
             menu.poll(self, ctx, raw_input);
             self.native_menu = Some(menu);
         }
-        framework::before_input(ctx, self.theme);
+        if let Some(tool) = framework::before_input(ctx, self.theme) {
+            self.active_tool = tool;
+        }
     }
 
     /// The window's background, which shows in the gaps between docked panels: the theme's
@@ -8198,20 +8331,15 @@ impl eframe::App for StencilApp {
         self.options_bar(ui);
         self.status_bar(ui);
 
-        let slots = build_tool_slots();
-        let rail_out = tool_rail::show(
+        // The shared rail fires its registered tool commands; the normal raw-input hook
+        // applies them on the next pass, just as it does commands from other surfaces.
+        if tool_rail::show(
             ui,
-            "stencilcraft-tool-rail",
             usize::from(self.prefs.rail_columns),
-            &i18n::t("Toggle tool rail columns"),
-            &slots,
+            &self.rail_slots,
             &self.active_tool,
             &mut self.rail_last_used,
-        );
-        if let Some(tool) = rail_out.select {
-            self.active_tool = tool;
-        }
-        if rail_out.toggle_columns {
+        ) {
             self.prefs.rail_columns = if self.prefs.rail_columns == 1 { 2 } else { 1 };
             self.save_prefs();
         }
@@ -9883,7 +10011,7 @@ mod tests {
         });
         let screen_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
         let send_key = |app: &mut StencilApp, key: Option<(egui::Key, egui::Modifiers)>| {
-            crate::framework::before_input(&ctx, app.theme);
+            let _ = crate::framework::before_input(&ctx, app.theme);
             let events = key
                 .into_iter()
                 .map(|(k, modifiers)| egui::Event::Key {
@@ -11228,6 +11356,65 @@ mod tests {
     }
 
     #[test]
+    fn native_geometry_panel_scroll_reaches_and_selects_the_last_object() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::framework::install_headless(&ctx).unwrap();
+        let mut app = StencilApp::new(None);
+        for x in 0..40 {
+            app.run_command(Command::ShapeAddRect {
+                x: f64::from(x),
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+            });
+        }
+        app.set_selection([]);
+        // The unassigned shapes sit under a Layer 0 row that starts collapsed.
+        app.open_geo_groups
+            .insert(stencilcraft_ui_egui::layers::UNASSIGNED_GROUP);
+        let last = app.engine.doc.shapes().last().unwrap().id;
+        let label = format!("#{last}");
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![], StencilApp::geometry_panel);
+        }
+        // Move over the panel body, then scroll its native scroll region far enough to reach
+        // the last row. Click the real row rather than setting the selection directly.
+        frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::PointerMoved(egui::pos2(500.0, 400.0))],
+            StencilApp::geometry_panel,
+        );
+        for _ in 0..20 {
+            frame(
+                &ctx,
+                &mut app,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -120.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                }],
+                StencilApp::geometry_panel,
+            );
+        }
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![], StencilApp::geometry_panel);
+        }
+        let output = frame(&ctx, &mut app, vec![], StencilApp::geometry_panel);
+        let row = node_rect(&output, &label);
+        assert!(
+            row.top() >= 0.0 && row.bottom() <= 800.0,
+            "the last row scrolls into view: {row:?}"
+        );
+        let at = row.center();
+        click(&ctx, &mut app, StencilApp::geometry_panel, at);
+        assert_eq!(app.selected_shapes, vec![last]);
+    }
+
+    #[test]
     fn shared_zoom_slider_changes_the_canvas_view() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
@@ -11771,6 +11958,58 @@ mod tests {
     }
 
     #[test]
+    fn native_history_panel_selects_actual_undo_and_redo_states() {
+        use egui::accesskit::{Action, ActionRequest, TreeId};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::framework::install_headless(&ctx).unwrap();
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 5.0,
+            height: 5.0,
+        });
+        app.run_command(Command::ShapeAddEllipse {
+            x: 10.0,
+            y: 0.0,
+            width: 5.0,
+            height: 5.0,
+        });
+        let panel = StencilApp::history_panel;
+        let out = frame(&ctx, &mut app, vec![], panel);
+        click(&ctx, &mut app, panel, node_center(&out, "Add rect"));
+        assert_eq!(app.engine.doc.shape_count(), 1);
+        assert_eq!(app.engine.redo_labels().len(), 1);
+
+        let out = frame(&ctx, &mut app, vec![], panel);
+        let tree = out.platform_output.accesskit_update.as_ref().unwrap();
+        let (start, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Start") && node.supports_action(Action::Click))
+            .unwrap();
+        frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: *start,
+                data: None,
+            })],
+            panel,
+        );
+        assert_eq!(app.engine.doc.shape_count(), 0);
+        assert_eq!(app.engine.redo_labels().len(), 2);
+
+        let out = frame(&ctx, &mut app, vec![], panel);
+        click(&ctx, &mut app, panel, node_center(&out, "Add ellipse"));
+        assert_eq!(app.engine.doc.shape_count(), 2);
+        assert!(app.engine.redo_labels().is_empty());
+    }
+
+    #[test]
     fn checkbox_interactions_change_the_kerf_and_bounding_box_previews() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
@@ -11897,7 +12136,7 @@ mod tests {
     }
 
     #[test]
-    fn shape_tool_group_click_selects_and_right_click_or_hold_opens() {
+    fn native_tool_group_click_selects_and_right_click_or_hold_opens() {
         for (button, hold) in [
             (egui::PointerButton::Primary, false),
             (egui::PointerButton::Secondary, false),
@@ -11908,21 +12147,21 @@ mod tests {
             crate::framework::install_headless(&ctx).unwrap();
             let mut app = StencilApp::new(None);
             let rail: fn(&mut StencilApp, &mut egui::Ui) = |app, ui| {
-                let out = tool_rail::show(
+                app.handle_keyboard_shortcuts(ui.ctx());
+                let _ = tool_rail::show(
                     ui,
-                    "test-rail",
                     1,
-                    "Columns",
-                    &build_tool_slots(),
+                    &app.rail_slots,
                     &app.active_tool,
                     &mut app.rail_last_used,
                 );
-                if let Some(tool) = out.select {
-                    app.active_tool = tool;
-                }
             };
-            frame(&ctx, &mut app, vec![], rail);
-            let out = frame(&ctx, &mut app, vec![], rail);
+            let pass = |app: &mut StencilApp, events, step| {
+                eframe::App::raw_input_hook(app, &ctx, &mut egui::RawInput::default());
+                frame_after(&ctx, app, events, rail, step)
+            };
+            pass(&mut app, vec![], 0.05);
+            let out = pass(&mut app, vec![], 0.05);
             let at = node_center(&out, "Rectangle");
             let press = |pos, pressed, button| egui::Event::PointerButton {
                 pos,
@@ -11930,18 +12169,17 @@ mod tests {
                 pressed,
                 modifiers: egui::Modifiers::NONE,
             };
-            frame_after(
-                &ctx,
+            pass(
                 &mut app,
                 vec![egui::Event::PointerMoved(at), press(at, true, button)],
-                rail,
                 0.05,
             );
             if hold {
-                frame_after(&ctx, &mut app, vec![], rail, 0.5);
+                pass(&mut app, vec![], 0.7);
+                pass(&mut app, vec![], 0.05);
             }
-            frame_after(&ctx, &mut app, vec![press(at, false, button)], rail, 0.05);
-            let out = frame(&ctx, &mut app, vec![], rail);
+            pass(&mut app, vec![press(at, false, button)], 0.05);
+            let out = pass(&mut app, vec![], 0.05);
             if button == egui::PointerButton::Primary && !hold {
                 assert_eq!(app.active_tool, ActiveTool::Rect);
                 let tree = out.platform_output.accesskit_update.as_ref().unwrap();
@@ -11949,31 +12187,82 @@ mod tests {
                     !tree
                         .nodes
                         .iter()
-                        .any(|(_, node)| node.label() == Some("Star\tS")),
+                        .any(|(_, node)| node.label() == Some("Star")),
                     "a short click must not show the group menu"
                 );
                 continue;
             }
-            let star = node_center(&out, "Star\tS");
-            frame_after(
-                &ctx,
+            if hold {
+                // The suite's standard hold selects the shown tool and exposes alternatives.
+                assert_eq!(app.active_tool, ActiveTool::Rect);
+            } else {
+                assert_eq!(
+                    app.active_tool,
+                    ActiveTool::Select,
+                    "right-click only opens the group"
+                );
+            }
+            let star = node_center(&out, "Star");
+            pass(
                 &mut app,
                 vec![
                     egui::Event::PointerMoved(star),
                     press(star, true, egui::PointerButton::Primary),
                 ],
-                rail,
                 0.05,
             );
-            frame_after(
-                &ctx,
+            pass(
                 &mut app,
                 vec![press(star, false, egui::PointerButton::Primary)],
-                rail,
                 0.05,
             );
+            pass(&mut app, vec![], 0.05);
             assert_eq!(app.active_tool, ActiveTool::Star);
+            pass(
+                &mut app,
+                vec![key(egui::Key::V, egui::Modifiers::NONE)],
+                0.05,
+            );
+            assert_eq!(
+                app.active_tool,
+                ActiveTool::Select,
+                "the legacy V shortcut still selects the pointer"
+            );
+            let out = pass(&mut app, vec![], 0.05);
+            let _ = node_center(&out, "Star"); // The shape slot still shows its last-used tool.
         }
+    }
+
+    #[test]
+    fn registered_tool_commands_reach_the_app_without_replacing_legacy_shortcuts() {
+        use craft_ui::runtime::commands::{self, FireSource};
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx).unwrap();
+        let mut app = StencilApp::new(None);
+        eframe::App::raw_input_hook(&mut app, &ctx, &mut egui::RawInput::default());
+        frame(&ctx, &mut app, vec![], |_, ui| {
+            let command = commands::resolve(ui.ctx(), ActiveTool::Ellipse.command_id());
+            assert!(command.enabled);
+            assert_eq!(command.icon.as_deref(), Some("circle"));
+            assert!(command.chord.is_some());
+            assert!(commands::fire(
+                ui.ctx(),
+                ActiveTool::Ellipse.command_id(),
+                FireSource::Palette,
+            ));
+        });
+        eframe::App::raw_input_hook(&mut app, &ctx, &mut egui::RawInput::default());
+        assert_eq!(app.active_tool, ActiveTool::Ellipse);
+        // The existing raw key handler still runs the tool shortcut exactly once.
+        frame(
+            &ctx,
+            &mut app,
+            vec![key(egui::Key::V, egui::Modifiers::NONE)],
+            |app, ui| app.handle_keyboard_shortcuts(ui.ctx()),
+        );
+        assert_eq!(app.active_tool, ActiveTool::Select);
+        eframe::App::raw_input_hook(&mut app, &ctx, &mut egui::RawInput::default());
+        assert_eq!(app.active_tool, ActiveTool::Select);
     }
 
     #[test]
@@ -12026,19 +12315,140 @@ mod tests {
         crate::framework::install_headless(&ctx).unwrap();
 
         crate::i18n::set_current(craft_i18n::Lang::EN);
-        crate::framework::before_input(&ctx, stencilcraft_ui_egui::ColorTheme::Dark);
+        let _ = crate::framework::before_input(&ctx, stencilcraft_ui_egui::ColorTheme::Dark);
         assert!(!ctx.global_style().right_to_left);
 
         if let Some(he) = crate::i18n::shared().from_code("he") {
             crate::i18n::set_current(he);
             crate::framework::install_fonts(&ctx, he);
-            crate::framework::before_input(&ctx, stencilcraft_ui_egui::ColorTheme::Dark);
+            let _ = crate::framework::before_input(&ctx, stencilcraft_ui_egui::ColorTheme::Dark);
             assert!(ctx.global_style().right_to_left);
 
             crate::i18n::set_current(craft_i18n::Lang::EN);
-            crate::framework::before_input(&ctx, stencilcraft_ui_egui::ColorTheme::Dark);
+            let _ = crate::framework::before_input(&ctx, stencilcraft_ui_egui::ColorTheme::Dark);
             assert!(!ctx.global_style().right_to_left);
         }
+    }
+
+    #[test]
+    fn early_help_query_matches_only_standalone_help_flags() {
+        let args = |values: &[&str]| {
+            values
+                .iter()
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>()
+        };
+        assert!(early_help_query(&args(&["--help"])));
+        assert!(early_help_query(&args(&["-h"])));
+        assert!(!early_help_query(&args(&[])));
+        assert!(!early_help_query(&args(&["--", "--help"])));
+        assert!(!early_help_query(&args(&["--help", "cut.stencilcraft"])));
+    }
+
+    #[test]
+    fn launcher_forwarded_files_keep_their_separator_into_parse_cli_args() {
+        let args = |values: &[&str]| {
+            values
+                .iter()
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>()
+        };
+        let nightly = build_flavor::BuildFlavor::NightlyV1;
+        let root = if cfg!(windows) {
+            r"C:\nightly-data\profiles\stencilcraft"
+        } else {
+            "/nightly-data/profiles/stencilcraft"
+        };
+
+        let argv = craft_nightly::launch_arguments(
+            std::path::Path::new(root),
+            &args(&["first.stencilcraft", "second.stencilcraft"]),
+        );
+        let launch = launch_profile::parse_startup(nightly, argv).expect("launcher startup");
+        assert_eq!(
+            parse_cli_args(&forwarded_args(&launch), true).expect("first file wins"),
+            CliAction::Run {
+                control_port: None,
+                open_path: Some("first.stencilcraft".into()),
+            }
+        );
+
+        for leading_dash in ["-cut.stencilcraft", "--control", "--help"] {
+            let argv =
+                craft_nightly::launch_arguments(std::path::Path::new(root), &args(&[leading_dash]));
+            let launch = launch_profile::parse_startup(nightly, argv).expect("launcher startup");
+            assert_eq!(
+                parse_cli_args(&forwarded_args(&launch), true).expect("leading-dash file path"),
+                CliAction::Run {
+                    control_port: None,
+                    open_path: Some(leading_dash.into()),
+                }
+            );
+        }
+
+        let repeated = craft_nightly::launch_arguments(
+            std::path::Path::new(root),
+            &args(&["--", "nested.stencilcraft"]),
+        );
+        let launch = launch_profile::parse_startup(nightly, repeated).expect("launcher startup");
+        assert_eq!(
+            parse_cli_args(&forwarded_args(&launch), true).expect("repeated separator"),
+            CliAction::Run {
+                control_port: None,
+                open_path: Some("nested.stencilcraft".into()),
+            }
+        );
+
+        // Direct nightly launches open files, honor `--help`, and refuse `--control`.
+        let direct_file = launch_profile::parse_startup(nightly, args(&["direct.stencilcraft"]))
+            .expect("direct startup");
+        assert_eq!(
+            parse_cli_args(&forwarded_args(&direct_file), true).expect("direct file"),
+            CliAction::Run {
+                control_port: None,
+                open_path: Some("direct.stencilcraft".into()),
+            }
+        );
+        let direct_help =
+            launch_profile::parse_startup(nightly, args(&["--help"])).expect("direct help");
+        assert_eq!(
+            parse_cli_args(&forwarded_args(&direct_help), true).expect("help action"),
+            CliAction::Help
+        );
+        let direct_control = launch_profile::parse_startup(nightly, args(&["--control", "9100"]))
+            .expect("direct control");
+        assert!(parse_cli_args(&forwarded_args(&direct_control), true).is_err());
+    }
+
+    #[test]
+    fn stable_parse_cli_args_parses_control_port_help_and_files() {
+        let args = |values: &[&str]| {
+            values
+                .iter()
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            parse_cli_args(&args(&["--control", "9123", "sheet.stencilcraft"]), false)
+                .expect("stable control and file"),
+            CliAction::Run {
+                control_port: Some(9123),
+                open_path: Some("sheet.stencilcraft".into()),
+            }
+        );
+        assert_eq!(
+            parse_cli_args(&args(&["--", "--control"]), false).expect("file after separator"),
+            CliAction::Run {
+                control_port: None,
+                open_path: Some("--control".into()),
+            }
+        );
+        assert_eq!(
+            parse_cli_args(&args(&["-h"]), false).expect("help"),
+            CliAction::Help
+        );
+        assert!(parse_cli_args(&args(&["--control"]), false).is_err());
+        assert!(parse_cli_args(&args(&["--control", "not-a-port"]), false).is_err());
     }
 }
 
