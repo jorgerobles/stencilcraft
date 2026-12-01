@@ -2214,6 +2214,7 @@ impl StencilApp {
         if succeeded {
             if replaces {
                 self.set_selection([]);
+                self.reset_geo_state();
                 self.view_initialized = false;
                 self.last_board = None;
             }
@@ -2558,6 +2559,7 @@ impl StencilApp {
                 self.engine = stencilcraft_engine::Engine::new(doc);
                 self.saved_document = self.engine.doc.clone();
                 self.set_selection([]);
+                self.reset_geo_state();
                 self.open_path = native.then(|| path.to_string());
                 self.view_initialized = false;
                 self.last_board = None;
@@ -4288,6 +4290,7 @@ impl StencilApp {
         self.doc_title = choice.name.trim().to_string();
         self.open_path = None;
         self.set_selection([]);
+        self.reset_geo_state();
         self.view_initialized = false;
         self.last_board = None;
         new_doc::push_recent(
