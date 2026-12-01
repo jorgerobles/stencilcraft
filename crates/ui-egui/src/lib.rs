@@ -806,6 +806,25 @@ fn shape_visual(
     (line_color, 1.5_f32.max(0.4 * view.zoom))
 }
 
+/// The stored artwork fill a shape is painted with in the current view: its own
+/// `production.fill_color`, unless kerf preview or Outline View suppresses fills. An
+/// operation-assigned shape keeps its artwork fill; only its outline takes the operation
+/// colour, so a red fill under a Cut membership still reads as red in normal view.
+fn artwork_fill(
+    shape: &stencilcraft_doc::Shape,
+    kerf_preview: bool,
+    outline_view: bool,
+) -> Option<egui::Color32> {
+    if kerf_preview || outline_view {
+        return None;
+    }
+    shape
+        .production
+        .fill_color
+        .as_deref()
+        .and_then(parse_hex_colour)
+}
+
 /// Paint a whole document onto a painter: board rectangle, millimetre grid at a
 /// sensible pitch, then each visible shape's flattened outline.
 ///
@@ -944,9 +963,9 @@ pub fn paint_document(
                 palette,
                 &selection.operation_colours,
             );
-            // Shapes assigned to an operation show the operation's colour; a
-            // per-shape production colour only stands in for unassigned shapes,
-            // as in the former UI.
+            // An operation's colour goes on the outline; a per-shape line colour only
+            // stands in for unassigned shapes. The stored artwork fill is painted
+            // separately below, so an assigned shape keeps its own fill in normal view.
             let unassigned = doc.operation_of_shape(shape.id).is_none();
             if unassigned
                 && !options.kerf_preview
@@ -958,14 +977,7 @@ pub fn paint_document(
             {
                 color = line;
             }
-            if unassigned
-                && !options.outline_view
-                && let Some(fill) = shape
-                    .production
-                    .fill_color
-                    .as_deref()
-                    .and_then(parse_hex_colour)
-            {
+            if let Some(fill) = artwork_fill(shape, options.kerf_preview, options.outline_view) {
                 let polygons: Vec<Vec<egui::Pos2>> = stencilcraft_geom::path_to_polylines(
                     &shape.path,
                     stencilcraft_geom::DEFAULT_FLATTEN_STEPS,
@@ -2093,6 +2105,45 @@ mod fill_tests {
         assert_eq!(parse_hex_colour("ff8000"), None);
         assert_eq!(parse_hex_colour("#ff80"), None);
         assert_eq!(parse_hex_colour("#éé8000"), None);
+    }
+
+    #[test]
+    fn an_assigned_shape_keeps_its_artwork_fill_in_normal_view() {
+        use stencilcraft_testkit::simple_square;
+        let mut doc = simple_square();
+        let id = doc.shapes[0].id;
+        doc.shapes[0].production.fill_color = Some("#ff0000".to_string());
+        doc.operations.push(stencilcraft_doc::Operation {
+            id: 1,
+            name: "cut".to_string(),
+            kind: stencilcraft_doc::OperationKind::Cut,
+            settings: Default::default(),
+            color: Some("#00ff00".to_string()),
+            visible: true,
+            locked: false,
+            members: vec![id],
+            icon: None,
+        });
+        assert!(
+            doc.operation_of_shape(id).is_some(),
+            "the shape is assigned to an operation"
+        );
+        let shape = doc.get_shape(id).expect("shape");
+        assert_eq!(
+            artwork_fill(shape, false, false),
+            Some(egui::Color32::from_rgb(255, 0, 0)),
+            "an assigned shape keeps its artwork fill in normal view"
+        );
+        assert_eq!(
+            artwork_fill(shape, false, true),
+            None,
+            "Outline View suppresses fills"
+        );
+        assert_eq!(
+            artwork_fill(shape, true, false),
+            None,
+            "kerf preview suppresses fills"
+        );
     }
 }
 

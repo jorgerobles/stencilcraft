@@ -366,6 +366,18 @@ impl StencilApp {
         let Some((id, anchor)) = self.color_popup.clone() else {
             return;
         };
+        if self
+            .color_popup_engine
+            .is_some_and(|engine| engine != self.engine.instance_id())
+        {
+            // The document the draft was opened on is gone: discard it rather than
+            // recolour a same-numbered operation in the replacement document.
+            self.color_popup = None;
+            self.color_popup_open = false;
+            self.color_popup_dirty = false;
+            self.color_popup_engine = None;
+            return;
+        }
         let Some(name) = self
             .engine
             .doc
@@ -405,6 +417,7 @@ impl StencilApp {
                 color: None,
             }));
             self.color_popup = None;
+            self.color_popup_engine = None;
         } else if open && !close {
             self.color_popup = Some((id, anchor));
         } else {
@@ -418,6 +431,16 @@ impl StencilApp {
     /// Write the working colour into operation `id`. A colour of its own ends the link,
     /// which would otherwise show the profile's colour instead.
     pub(crate) fn commit_operation_colour(&mut self, id: u64) {
+        if self
+            .color_popup_engine
+            .is_some_and(|engine| engine != self.engine.instance_id())
+        {
+            // The draft belongs to a document that is gone: discard it, never commit it
+            // onto the replacement document's same-numbered operation.
+            self.color_popup_dirty = false;
+            self.color_popup_engine = None;
+            return;
+        }
         self.detached_ops.insert(id);
         let hex = hex_of(self.color_popup_value);
         self.run_command(Command::Document(DocumentCommand::OperationSetColor {
@@ -425,5 +448,6 @@ impl StencilApp {
             color: Some(hex),
         }));
         self.color_popup_dirty = false;
+        self.color_popup_engine = None;
     }
 }

@@ -281,6 +281,7 @@ impl StencilApp {
                 .unwrap_or(egui::Color32::WHITE);
             self.color_popup_dirty = false;
             self.color_popup_open = true;
+            self.color_popup_engine = Some(self.engine.instance_id());
             self.color_popup = Some((id, anchor));
         }
         if let Some((id, anchor)) = hits.settings_click.take() {
@@ -811,6 +812,34 @@ mod tests {
             assert!(app.profile_color_popup.is_none());
             assert!(matches!(app.color_popup, Some((open, _)) if open == id));
         });
+    }
+
+    #[test]
+    fn a_colour_draft_is_discarded_when_its_document_is_replaced() {
+        let mut app = app_with_operations();
+        let id = app.engine.doc.operations[0].id;
+        // A draft opened against this engine.
+        app.color_popup_engine = Some(app.engine.instance_id());
+        app.color_popup_value = egui::Color32::RED;
+        app.color_popup_dirty = true;
+
+        // A replacement document reuses the same operation id.
+        let replacement = app_with_operations();
+        assert_eq!(
+            replacement.engine.doc.operations[0].id, id,
+            "the replacement reuses the operation id"
+        );
+        let before = replacement.engine.doc.operations[0].color.clone();
+        app.engine = replacement.engine;
+
+        app.commit_operation_colour(id);
+
+        assert_eq!(
+            app.engine.doc.operations[0].color, before,
+            "the draft is not committed onto the replacement document"
+        );
+        assert!(!app.color_popup_dirty, "the draft is discarded");
+        assert!(app.color_popup_engine.is_none());
     }
 
     fn app_with_operations() -> StencilApp {

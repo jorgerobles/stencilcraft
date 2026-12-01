@@ -66,9 +66,10 @@ a baseline saved before the move.
 cargo test -p stencilcraft --bin stencilcraft specs -- --nocapture
 ```
 
-It currently reports 4 baseline scenario failures that predate the module move
-(`inspector.feature:7`, `inspector.feature:14`, `menus_and_panels.feature:7`,
-`menus_and_panels.feature:12`); see "Known baseline failures" in ADR 0002.
+By default it reports `gherkin: 53 passed, 0 failed, 0 gaps open, 2 skipped`. The two
+skipped scenarios are the Inspector `@gap` cases listed in
+[`apps/stencilcraft/specs/GAPS.md`](../apps/stencilcraft/specs/GAPS.md); setting
+`SPEC_INCLUDE_GAPS=1` opens those two gaps, which is not the default baseline.
 
 ## Toolchain
 

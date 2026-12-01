@@ -1757,6 +1757,9 @@ pub struct StencilApp {
     pub pending_hammer: Option<Vec<u64>>,
     /// The open colour-picker popup (UI-05): the operation id it targets and the anchor.
     pub color_popup: Option<(u64, egui::Response)>,
+    /// The engine the open operation-colour popup was opened on; a replaced document
+    /// discards the draft instead of recolouring its same-numbered operation.
+    pub color_popup_engine: Option<u64>,
     /// Working colour while the colour popup is open; committed on close when dirty.
     pub color_popup_value: egui::Color32,
     /// Whether the working colour changed since the popup opened.
@@ -2158,6 +2161,7 @@ impl StencilApp {
             tag_popup_open: false,
             pending_hammer: None,
             color_popup: None,
+            color_popup_engine: None,
             color_popup_value: egui::Color32::WHITE,
             color_popup_dirty: false,
             color_popup_open: false,
@@ -2524,8 +2528,9 @@ impl StencilApp {
     }
 
     /// Switch to Make and bring Properties forward: the Send controls live in that panel,
-    /// which may sit behind another tab (Geometry is the default).
-    pub fn show_send(&mut self) {
+    /// which may sit behind another tab (Geometry is the default). Returns `false` when the
+    /// panel could not be activated, so a caller that queued work for it can cancel.
+    pub fn show_send(&mut self) -> bool {
         use craft_behavior::dock::Action;
         self.send_mode = true;
         if self.workspace.layout().contains(&WorkspacePanel::Inspector) {
@@ -2535,10 +2540,12 @@ impl StencilApp {
                 panel_permissions,
             ) {
                 self.status = format!("could not show panel: {error}");
+                return false;
             }
         } else {
             self.show_panel(WorkspacePanel::Inspector);
         }
+        true
     }
 
     /// Keep the firmware version a send reported (trimmed, at most 64 characters).
@@ -4886,7 +4893,9 @@ impl StencilApp {
                 self.set_selection(same);
             }
             TopMenuAction::ShowDesign => self.send_mode = false,
-            TopMenuAction::ShowSend => self.show_send(),
+            TopMenuAction::ShowSend => {
+                self.show_send();
+            }
             TopMenuAction::ShowPanel(panel) => self.show_panel(panel),
             TopMenuAction::DirectSelectTool => self.active_tool = ActiveTool::DirectSelect,
             TopMenuAction::DryRun => {
