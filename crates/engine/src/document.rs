@@ -2489,6 +2489,10 @@ mod tests {
                 members: vec![1, 2],
             },
             DocumentCommand::OperationMove { from: 0, to: 1 },
+            DocumentCommand::OperationSetLocked {
+                id: 1,
+                locked: true,
+            },
             DocumentCommand::OperationMoveMembers {
                 from: 1,
                 to: 2,

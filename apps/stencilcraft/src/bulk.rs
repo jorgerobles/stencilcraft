@@ -18,6 +18,9 @@ pub struct PendingBulk {
     shapes: Vec<u64>,
     /// The engine the action was requested in; a replaced document drops the action.
     engine: u64,
+    /// The engine's history revision when requested; an edit, undo or redo drops the action,
+    /// because it can recycle a shape id the action's snapshot still names.
+    revision: u64,
 }
 
 /// What "Select similar" matches on.
@@ -120,6 +123,7 @@ impl StencilApp {
                 kind,
                 shapes,
                 engine: self.engine.instance_id(),
+                revision: self.engine.revision(),
             });
             self.bulk_dialog_open = true;
         } else {
@@ -129,18 +133,38 @@ impl StencilApp {
 
     fn run_bulk(&mut self, kind: BulkKind, shapes: &[u64]) {
         let plans = kind.plan(shapes);
+        let mut created = 0usize;
+        let mut failed = 0usize;
+        let mut first_error: Option<String> = None;
         for (name, color, members) in plans {
-            self.run_command(Command::Document(DocumentCommand::OperationCreate {
-                name,
-                kind: stencilcraft_doc::OperationKind::Cut,
-                settings: Default::default(),
-                color,
-                icon: Some(operations::OperationPreset::Cut.icon_name().to_string()),
-                members,
-            }));
-            self.adopt_profile_colour_of_last_operation();
+            let result =
+                self.run_command_result(Command::Document(DocumentCommand::OperationCreate {
+                    name,
+                    kind: stencilcraft_doc::OperationKind::Cut,
+                    settings: Default::default(),
+                    color,
+                    icon: Some(operations::OperationPreset::Cut.icon_name().to_string()),
+                    members,
+                }));
+            match result {
+                Ok(_) => {
+                    created += 1;
+                    self.adopt_profile_colour_of_last_operation();
+                }
+                Err(error) => {
+                    failed += 1;
+                    if first_error.is_none() {
+                        first_error = Some(error.to_string());
+                    }
+                }
+            }
         }
-        self.status = format!("created {} operation(s)", kind.plan(shapes).len());
+        self.status = if failed == 0 {
+            format!("created {created} operation(s)")
+        } else {
+            let first = first_error.unwrap_or_default();
+            format!("created {created} operation(s); {failed} failed: {first}")
+        };
     }
 
     /// A new operation that matches a profile (its kind and settings) is linked to it, so
@@ -206,11 +230,12 @@ impl StencilApp {
     }
 
     /// The pending bulk action, unless the document it was requested in has been replaced
-    /// meanwhile: then it is dropped, because its shape ids now name other shapes. A change
-    /// of selection or an edit of the same document keeps the action as requested.
+    /// or its history moved on meanwhile: then it is dropped, because its shape ids now
+    /// name other shapes. A change of selection alone keeps the action as requested.
     fn live_pending_bulk(&mut self) -> Option<PendingBulk> {
         let pending = self.pending_bulk.clone()?;
-        if pending.engine == self.engine.instance_id() {
+        if pending.engine == self.engine.instance_id() && pending.revision == self.engine.revision()
+        {
             return Some(pending);
         }
         self.pending_bulk = None;
@@ -298,5 +323,75 @@ mod tests {
         let pending = app.live_pending_bulk();
 
         assert_eq!(pending.map(|p| p.shapes), Some(vec![1, 2, 3]));
+    }
+
+    #[test]
+    fn a_pending_bulk_action_does_not_survive_a_history_change_that_recycles_ids() {
+        let mut app = app_with_shapes(2);
+        app.prefs.bulk_confirm_threshold = 1;
+        app.select_all_shapes();
+        app.request_bulk(BulkKind::EachSelected);
+        assert!(app.live_pending_bulk().is_some());
+
+        // Undo the second shape, then add a replacement that reuses its id.
+        app.run_command(Command::Undo);
+        app.run_command(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        assert_eq!(
+            app.engine.doc.shapes().last().map(|s| s.id),
+            Some(2),
+            "the replacement reuses the undone id"
+        );
+
+        assert!(app.live_pending_bulk().is_none());
+        assert!(app.pending_bulk.is_none());
+        assert!(!app.bulk_dialog_open);
+    }
+
+    #[test]
+    fn a_failed_bulk_creation_reports_the_created_and_failed_counts() {
+        let mut app = app_with_shapes(3);
+        // A shape can disappear between the request and the run (e.g. deleted from the
+        // control channel while the confirm dialog is open). Clear the auto-created Cut
+        // operation first so the document stays valid with one of its shapes gone.
+        let cut = app.engine.doc.operations[0].id;
+        app.run_command(Command::Document(DocumentCommand::OperationDelete {
+            id: cut,
+        }));
+        app.run_command(Command::ShapeRemove { id: 2 });
+
+        app.run_bulk(BulkKind::EachSelected, &[1, 2, 3]);
+
+        assert!(app.status.contains("created 2"), "status: {}", app.status);
+        assert!(app.status.contains("1 failed"), "status: {}", app.status);
+        let bulk_ops: Vec<_> = app
+            .engine
+            .doc
+            .operations
+            .iter()
+            .filter(|op| op.name.starts_with("Cut #"))
+            .collect();
+        assert_eq!(
+            bulk_ops.len(),
+            2,
+            "only the surviving shapes got a bulk operation"
+        );
+        let members: Vec<u64> = bulk_ops
+            .iter()
+            .flat_map(|op| op.members.iter().copied())
+            .collect();
+        assert_eq!(members, vec![1, 3]);
+        assert!(
+            !app.engine
+                .doc
+                .operations
+                .iter()
+                .any(|op| op.members.contains(&2)),
+            "the deleted shape got no operation"
+        );
     }
 }

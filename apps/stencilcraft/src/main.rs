@@ -2610,9 +2610,18 @@ impl StencilApp {
     }
 
     pub fn run_command(&mut self, command: Command) {
+        let _ = self.run_command_result(command);
+    }
+
+    /// Runs `command`, applies the document-mutation side effects, and returns the engine
+    /// result so a caller that creates several operations can report each command's outcome.
+    pub(crate) fn run_command_result(
+        &mut self,
+        command: Command,
+    ) -> Result<stencilcraft_engine::Effect, stencilcraft_engine::EngineError> {
         let is_document = matches!(&command, Command::Document(_));
         match self.engine.run(command) {
-            Ok(_effect) => {
+            Ok(effect) => {
                 self.status = "done".to_string();
                 if is_document {
                     // A document mutation invalidates a highlighted operation, and
@@ -2620,8 +2629,12 @@ impl StencilApp {
                     self.operation_highlight = None;
                     self.prune_operation_selection();
                 }
+                Ok(effect)
             }
-            Err(e) => self.status = e.to_string(),
+            Err(e) => {
+                self.status = e.to_string();
+                Err(e)
+            }
         }
     }
 

@@ -780,6 +780,9 @@ struct History {
     undo: Vec<HistoryEntry>,
     redo: Vec<HistoryEntry>,
     limit: usize,
+    /// Changes on every edit, undo and redo. A caller that captured it can tell that
+    /// history moved on, e.g. that an undone shape id may now be reused.
+    revision: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -806,6 +809,7 @@ impl History {
             undo: Vec::new(),
             redo: Vec::new(),
             limit,
+            revision: 0,
         }
     }
 
@@ -815,6 +819,7 @@ impl History {
             self.undo.remove(0);
         }
         self.redo.clear();
+        self.revision = self.revision.wrapping_add(1);
     }
 
     fn peek_undo(&self) -> Option<&HistoryEntry> {
@@ -833,6 +838,7 @@ impl History {
             label: previous.label.clone(),
             ..current
         });
+        self.revision = self.revision.wrapping_add(1);
         Some(previous)
     }
 
@@ -844,6 +850,7 @@ impl History {
             label: next.label.clone(),
             ..current
         });
+        self.revision = self.revision.wrapping_add(1);
         Some(next)
     }
 
@@ -899,6 +906,13 @@ impl Engine {
     /// it saw earlier is gone.
     pub fn instance_id(&self) -> u64 {
         self.instance_id
+    }
+
+    /// A counter that changes whenever the document history changes: an edit, an undo or
+    /// a redo. A caller that captured it can tell that history moved on, e.g. that an
+    /// undone shape id may now be reused.
+    pub fn revision(&self) -> u64 {
+        self.history.revision
     }
 
     pub fn new(doc: Document) -> Self {
@@ -5619,6 +5633,27 @@ mod tests {
         assert!(engine.undo());
         assert_eq!(engine.doc.shape_count(), 0);
         assert!(!engine.undo(), "nothing more to undo");
+    }
+
+    #[test]
+    fn revision_changes_on_edit_undo_and_redo() {
+        let mut engine = Engine::default();
+        let start = engine.revision();
+        engine
+            .run(Command::ShapeAddRect {
+                x: 0.0,
+                y: 0.0,
+                width: 5.0,
+                height: 5.0,
+            })
+            .unwrap();
+        let edited = engine.revision();
+        assert_ne!(edited, start, "an edit bumps the revision");
+        assert!(engine.undo());
+        let undone = engine.revision();
+        assert_ne!(undone, edited, "undo bumps the revision");
+        assert!(engine.redo());
+        assert_ne!(engine.revision(), undone, "redo bumps the revision");
     }
 
     #[test]
