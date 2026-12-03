@@ -6297,6 +6297,7 @@ dependencies = [
  "craft-jsonrpc",
  "craft-raster-codecs",
  "craft-svg",
+ "kurbo",
  "serde_json",
  "stencilcraft-doc",
  "stencilcraft-dxf",
