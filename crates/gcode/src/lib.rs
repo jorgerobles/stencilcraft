@@ -8,6 +8,8 @@
 pub mod grbl;
 pub mod laser;
 pub mod preview;
+mod raster_out;
+mod sweep_out;
 pub mod writer;
 
 pub use stencilcraft_dispatch::SkipReason;
@@ -141,7 +143,12 @@ pub fn export_report(doc: &Document, settings: &GcodeSettings) -> Result<GcodeRe
                 warnings: &mut warnings,
                 power: settings.power,
             };
-            registry.run(op.kind.process(), op.kind.strategy(), &block, &mut sink)
+            registry.run(
+                op.kind.process(),
+                op.effective_strategy(),
+                &block,
+                &mut sink,
+            )
         };
         match outcome {
             Ok(Outcome::Emitted) => {}
