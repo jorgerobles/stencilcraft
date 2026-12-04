@@ -63,8 +63,12 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
    an operation set to passes 1 cannot override an explicit passes of 3). Under ADR 0003
    policy 2A, operations whose tool has no G-code driver (Score on a creaser, Draw on a
    pen, Punch, PrintThenCut) are skipped with one warning each and never burned as laser
-   passes; Fill, Perforate, KissCut and DieCut emit today's contour until their strategies
-   exist; passes above 10 are clamped with a warning. Profiles are GUI-only (no
+   passes; Engrave runs the Fill strategy by default (sweep scan lines at the operation's
+   angle and line interval) and can switch to Raster per operation (image luminance
+   sampled at the raster line interval, with grayscale/threshold/dither modes); Raster
+   operations hold image members and refuse shapes, and removing an image drops it from
+   its operations in the same undo step. Perforate, KissCut and DieCut still emit today's
+   contour until their strategies exist; passes above 10 are clamped with a warning. Profiles are GUI-only (no
    control-channel or MCP method), a gap against AGENTS rule 14. Missing: a material/machine preset table (the right
    numbers for a diode on 3 mm ply are the operator's, not a guess), separate
    first/last-pass settings, Z-based knife/plotter mode with per-pass depth, lead-in
