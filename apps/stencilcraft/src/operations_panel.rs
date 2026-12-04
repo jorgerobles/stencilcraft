@@ -396,7 +396,12 @@ impl StencilApp {
                 )
                 .is_some(),
             });
-            let mut detail = crate::operations::emission_label(op.kind);
+            let strategy = op.effective_strategy();
+            let mut detail = if op.kind.process() == Some(stencilcraft_doc::Process::Laser) {
+                format!("Laser ({})", crate::operations::strategy_label(strategy))
+            } else {
+                crate::operations::emission_label(op.kind)
+            };
             if let Some(n) = layers::pass_number(doc, index) {
                 detail = format!("Pass {n} · {detail}");
             }
