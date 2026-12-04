@@ -16,7 +16,7 @@ use stencilcraft_doc::{Document, OperationKind, Process, Strategy};
 
 use laser::Sink;
 
-pub use writer::{Error as WriterError, LaserMode, Settings, Writer, check_power};
+pub use writer::{Error as WriterError, LaserMode, ScanMove, Settings, Writer, check_power};
 
 /// Most repeated passes a job may ask for.
 pub const MAX_PASSES: u32 = writer::MAX_PASSES;
