@@ -101,6 +101,9 @@ pub fn pair_for_kind(kind: OperationKind) -> Option<(Process, Strategy)> {
 /// The kind a `(process, strategy)` pair names. The nine non-Guide kinds map
 /// one-to-one, so the answer is unique.
 pub fn kind_for(process: Process, strategy: Strategy) -> Option<OperationKind> {
+    if process == Process::Laser && strategy == Strategy::Raster {
+        return Some(OperationKind::Engrave);
+    }
     NON_GUIDE_KINDS
         .into_iter()
         .find(|kind| kind.process() == Some(process) && kind.strategy() == strategy)
@@ -480,9 +483,10 @@ const PROCESS_ORDER: [Process; 7] = [
 ];
 
 /// Declaration order of the strategy axis, so the picker is stable.
-const STRATEGY_ORDER: [Strategy; 9] = [
+const STRATEGY_ORDER: [Strategy; 10] = [
     Strategy::Line,
     Strategy::Fill,
+    Strategy::Raster,
     Strategy::Pocket,
     Strategy::Drill,
     Strategy::Score,
@@ -553,12 +557,18 @@ pub fn new_profile_from_definition(
     let Some(id) = next_profile_id(&profiles.items) else {
         return Err(NewProfileError::IdsExhausted);
     };
+    let raster = strategy == Strategy::Raster;
     let definition = match choice {
         DefinitionChoice::Existing(id) => id,
         DefinitionChoice::Pair(process, strategy) => {
             ensure_definition(definitions, profiles, process, strategy)
         }
     };
+    let mut settings = stencilcraft_doc::OperationSettings::default();
+    if raster {
+        settings.strategy = Some(Strategy::Raster);
+        settings.raster = Some(Default::default());
+    }
     let name = unique_profile_name(&profiles.items, &pair_label(process, strategy));
     let index = profiles.items.len();
     profiles.items.push(Profile {
@@ -566,7 +576,7 @@ pub fn new_profile_from_definition(
         definition,
         name,
         kind,
-        settings: stencilcraft_doc::OperationSettings::default(),
+        settings,
         color: color.into(),
     });
     Ok(index)
@@ -703,9 +713,10 @@ pub fn extract_profiles(
 ) -> Extraction {
     let mut report = Extraction::default();
     for op in ops {
-        let Some((process, strategy)) = pair_for_kind(op.kind) else {
+        let Some(process) = op.kind.process() else {
             continue;
         };
+        let strategy = op.effective_strategy();
         if !settings_are_finite(&op.settings) {
             report.skipped_non_finite += 1;
             continue;
@@ -1345,7 +1356,7 @@ mod tests {
     #[test]
     fn selectable_pairs_are_stable() {
         let pairs = selectable_pairs(&[]);
-        assert_eq!(pairs.len(), 9);
+        assert_eq!(pairs.len(), 10);
         assert!(pairs.iter().all(|pair| !pair.defined));
         assert_eq!(pairs, selectable_pairs(&[]), "same input, same order");
 
@@ -1355,9 +1366,10 @@ mod tests {
             .collect();
         assert_eq!(order[0], (Process::Laser, Strategy::Line));
         assert_eq!(order[1], (Process::Laser, Strategy::Fill));
-        assert_eq!(order[4], (Process::Laser, Strategy::Perforate));
-        assert_eq!(order[5], (Process::Pen, Strategy::Line));
-        assert_eq!(order[8], (Process::Print, Strategy::Line));
+        assert_eq!(order[2], (Process::Laser, Strategy::Raster));
+        assert_eq!(order[5], (Process::Laser, Strategy::Perforate));
+        assert_eq!(order[6], (Process::Pen, Strategy::Line));
+        assert_eq!(order[9], (Process::Print, Strategy::Line));
         assert!(
             pairs
                 .iter()
@@ -1366,7 +1378,7 @@ mod tests {
 
         let defined = [definition(1, Process::Laser, Strategy::Fill)];
         let pairs = selectable_pairs(&defined);
-        assert_eq!(pairs.len(), 9);
+        assert_eq!(pairs.len(), 10);
         assert_eq!(
             pairs
                 .iter()
@@ -1412,5 +1424,62 @@ mod tests {
             emission_label(OperationKind::PrintThenCut),
             "Print then cut"
         );
+    }
+
+    #[test]
+    fn raster_pair_is_selectable_and_makes_a_raster_profile() {
+        let pairs = selectable_pairs(&[]);
+        let raster = pairs
+            .iter()
+            .find(|pair| pair.process == Process::Laser && pair.strategy == Strategy::Raster)
+            .expect("laser raster pair");
+        assert_eq!(raster.kind, OperationKind::Engrave);
+
+        let mut definitions: Lenient<Definition> = Lenient::default();
+        let mut profiles: Lenient<Profile> = Lenient::default();
+        let index = new_profile_from_definition(
+            &mut definitions,
+            &mut profiles,
+            DefinitionChoice::Pair(Process::Laser, Strategy::Raster),
+            "#000000",
+        )
+        .expect("raster profile");
+        let profile = &profiles[index];
+        assert_eq!(profile.kind, OperationKind::Engrave);
+        assert_eq!(profile.settings.strategy, Some(Strategy::Raster));
+        assert!(profile.settings.raster.is_some());
+        assert_eq!(definitions[0].strategy, Strategy::Raster);
+    }
+
+    #[test]
+    fn extraction_keeps_the_raster_strategy() {
+        let settings = stencilcraft_doc::OperationSettings {
+            strategy: Some(Strategy::Raster),
+            raster: Some(Default::default()),
+            ..Default::default()
+        };
+        let op = stencilcraft_doc::Operation {
+            id: 1,
+            name: "raster".to_string(),
+            kind: OperationKind::Engrave,
+            settings,
+            color: None,
+            visible: true,
+            locked: false,
+            members: Vec::new(),
+            icon: None,
+        };
+        let mut definitions: Lenient<Definition> = Lenient::default();
+        let mut profiles: Lenient<Profile> = Lenient::default();
+        let first = extract_profiles(&mut profiles, &mut definitions, std::slice::from_ref(&op));
+        assert_eq!(first.added, 1);
+        assert_eq!(definitions[0].strategy, Strategy::Raster);
+        assert_eq!(
+            profiles[0].settings.strategy,
+            Some(Strategy::Raster),
+            "raster must not be extracted as fill"
+        );
+        let second = extract_profiles(&mut profiles, &mut definitions, &[op]);
+        assert_eq!(second.added, 0, "repeated extraction adds nothing");
     }
 }
