@@ -2442,12 +2442,9 @@ impl StencilApp {
             };
             let (mut store, _report) = SettingsStore::<UserPrefs>::open(location);
             self.prefs = store.get().clone();
-            let mut migration = operations::Migration::default();
+            let migration =
+                operations::migrate_profiles(&mut self.prefs.definitions, &mut self.prefs.profiles);
             if self.prefs.profiles_version < PROFILE_MODEL_VERSION {
-                migration = operations::migrate_profiles(
-                    &mut self.prefs.definitions,
-                    &mut self.prefs.profiles,
-                );
                 self.prefs.profiles_version = PROFILE_MODEL_VERSION;
             }
             operations::enforce_raw_cap(&mut self.prefs.definitions, &mut self.prefs.profiles);
