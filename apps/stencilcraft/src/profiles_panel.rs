@@ -101,7 +101,11 @@ impl StencilApp {
                                     operations::definition_label(definition),
                                     profile.summary()
                                 ),
-                                None => format!("needs review · {}", profile.summary()),
+                                None => format!(
+                                    "{} · {}",
+                                    operations::profile_pair_label(profile),
+                                    profile.summary()
+                                ),
                             };
                             ui.horizontal(|ui| {
                                 let linked_label = if count == 0 {
