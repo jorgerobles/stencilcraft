@@ -12959,4 +12959,6 @@ mod specs;
 // document (backend) and the accessibility tree the user sees (frontend) — with
 // no screenshots.
 #[cfg(test)]
+mod uat_phase6;
+#[cfg(test)]
 mod ui_e2e;
