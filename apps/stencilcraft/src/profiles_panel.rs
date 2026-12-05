@@ -347,10 +347,18 @@ impl StencilApp {
     /// Apply a profile to the selected operations, asking first when any of
     /// them has a different kind or settings (OP-03).
     fn request_profile_link(&mut self, index: usize) {
+        let ids = self.selected_operation_ids();
+        self.request_profile_link_to(index, &ids);
+    }
+
+    /// Apply profile `index` to exactly `ids`, asking first when any of them has
+    /// a different kind or settings. The operation row's link glyph names its
+    /// own operation, so it never depends on what is selected.
+    pub(crate) fn request_profile_link_to(&mut self, index: usize, ids: &[u64]) {
         let Some(profile) = self.prefs.profiles.get(index) else {
             return;
         };
-        let ids = self.selected_operation_ids();
+        let ids = ids.to_vec();
         let name = profile.name.clone();
         if ids.is_empty() {
             self.status = format!("select an operation to link to Profile {name}");
@@ -362,7 +370,7 @@ impl StencilApp {
             .filter(|op| operations::profile_differs(op, profile))
             .count();
         if differing > 0 {
-            self.pending_profile_link = Some(index);
+            self.pending_profile_link = Some((index, ids));
             self.profile_link_dialog_open = true;
         } else {
             self.apply_profile_to_selection(index, &ids);
@@ -374,11 +382,18 @@ impl StencilApp {
             return;
         };
         for id in ids {
-            let commands = [
-                DocumentCommand::OperationSetKind {
-                    id: *id,
-                    kind: profile.kind,
-                },
+            // An operation holding placed images or running Raster keeps its kind:
+            // the engine refuses to move it to a vector kind. Its settings still
+            // take the profile's.
+            let keeps_kind = self.engine.doc.operations.iter().any(|op| {
+                op.id == *id
+                    && (op.settings.strategy == Some(stencilcraft_doc::Strategy::Raster)
+                        || op
+                            .members
+                            .iter()
+                            .any(|member| self.engine.doc.get_image(*member).is_some()))
+            });
+            let mut commands = vec![
                 DocumentCommand::OperationSetSettings {
                     id: *id,
                     settings: profile.settings.clone(),
@@ -389,6 +404,15 @@ impl StencilApp {
                     color: Some(profile.color.clone()),
                 },
             ];
+            if !keeps_kind {
+                commands.insert(
+                    0,
+                    DocumentCommand::OperationSetKind {
+                        id: *id,
+                        kind: profile.kind,
+                    },
+                );
+            }
             for command in commands {
                 if let Err(error) = self.run_command_result(Command::Document(command)) {
                     self.status = format!("could not link profile {}: {error}", profile.name);
@@ -665,6 +689,53 @@ pub(crate) mod tests {
             "In use keeps its length"
         );
         assert_eq!(app.prefs.profiles[profiles_before].definition, definition);
+    }
+
+    #[test]
+    fn linking_a_profile_to_a_photo_operation_keeps_its_raster_kind() {
+        use stencilcraft_doc::{OperationKind, RasterSettings, Strategy};
+
+        let mut app = StencilApp::new(None);
+        app.place_image(stencilcraft_doc::RasterImage {
+            id: 0,
+            name: "cat-photo.png".to_string(),
+            x_mm: 0.0,
+            y_mm: 0.0,
+            width_mm: 10.0,
+            height_mm: 10.0,
+            width_px: 120,
+            height_px: 144,
+            png_base64: String::new().into(),
+            original_png_base64: None,
+        });
+        let image = app.engine.doc.images[0].id;
+        app.request_bulk(crate::bulk::BulkKind::AllSelected);
+        let op = app.engine.doc.operations[0].id;
+
+        // A weak Raster profile: the same kind and strategy the photo operation
+        // runs, with settings of its own, so the link only changes numbers.
+        let mut profile =
+            operations::Profile::new(9, 0, "Photo draft", OperationKind::Engrave, "#9aa0a6");
+        profile.settings = stencilcraft_doc::OperationSettings {
+            strategy: Some(Strategy::Raster),
+            raster: Some(RasterSettings {
+                line_interval_mm: 0.3,
+                ..RasterSettings::default()
+            }),
+            ..Default::default()
+        };
+        app.prefs.profiles.push(profile);
+        let index = app.prefs.profiles.len() - 1;
+        app.apply_profile_to_selection(index, &[op]);
+
+        let op = &app.engine.doc.operations[0];
+        assert_eq!(op.members, vec![image]);
+        assert_eq!(op.effective_strategy(), Strategy::Raster);
+        assert_eq!(
+            op.settings.raster.as_ref().map(|r| r.line_interval_mm),
+            Some(0.3)
+        );
+        assert!(app.status.contains("linked"), "status: {}", app.status);
     }
 
     #[test]
