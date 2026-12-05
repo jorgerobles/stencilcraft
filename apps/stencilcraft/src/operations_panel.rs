@@ -447,6 +447,11 @@ impl StencilApp {
             if open {
                 for &shape in &op.members {
                     let member = OpKey::Member { op: op.id, shape };
+                    // A placed image is named by its file, a shape by its id.
+                    let (label, icon) = match self.engine.doc.get_image(shape) {
+                        Some(image) => (image.name.clone(), IconId::new("image")),
+                        None => (format!("#{shape}"), IconId::new("spline")),
+                    };
                     op_rows.push(OpRowInfo {
                         key: member,
                         depth: 1,
@@ -457,9 +462,9 @@ impl StencilApp {
                     visuals.push((
                         member,
                         RowVisual {
-                            label: format!("#{shape} · {}", op.name),
+                            label: format!("{label} · {}", op.name),
                             detail: String::new(),
-                            icon: Some(IconId::new("spline")),
+                            icon: Some(icon),
                             swatch: None,
                             dimmed: false,
                         },
