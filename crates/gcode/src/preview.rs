@@ -287,7 +287,20 @@ impl State {
         for token in code.split_whitespace() {
             let upper = token.to_ascii_uppercase();
             if let Some(rest) = upper.strip_prefix('G') {
-                g = Some(parse_code(rest, line, token)?);
+                let value = parse_code(rest, line, token)?;
+                // Every G word is checked, not only the last one: `G91 G1` must not hide the
+                // unsupported mode behind a following supported word.
+                match value {
+                    2 | 3 => return Err(PreviewError::UnsupportedArc { line }),
+                    20 | 91 => {
+                        return Err(PreviewError::UnsupportedMode {
+                            line,
+                            mode: format!("G{value}"),
+                        });
+                    }
+                    _ => {}
+                }
+                g = Some(value);
             } else if let Some(rest) = upper.strip_prefix('M') {
                 m = Some(parse_code(rest, line, token)?);
             } else if let Some(rest) = upper.strip_prefix('X') {
@@ -471,19 +484,47 @@ fn split_comment(line: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// The kind words the writer prints in an operation header.
+const KIND_WORDS: [&str; 10] = [
+    "cut",
+    "kiss-cut",
+    "die-cut",
+    "draw",
+    "score",
+    "engrave",
+    "perforate",
+    "print-then-cut",
+    "punch",
+    "guide",
+];
+
+/// Split `name (kind)` or `name (kind) skipped: reason`. The writer owns both formats, so the
+/// suffix is matched from the right against a known kind word: an operation whose own name
+/// contains `) skipped: ` keeps its name instead of being read as a skipped pass.
 fn split_header(rest: &str) -> (String, String, Option<String>) {
-    let (body, skip) = match rest.rfind(") skipped: ") {
-        Some(index) => (
-            &rest[..=index],
-            Some(rest[index + ") skipped: ".len()..].to_string()),
-        ),
-        None => (rest, None),
-    };
-    let (name, kind) = match body.rfind(" (") {
-        Some(index) if body.ends_with(')') => (&body[..index], &body[index + 2..body.len() - 1]),
-        _ => (body, ""),
-    };
-    (name.to_string(), kind.to_string(), skip)
+    let mut bare: Option<(usize, &'static str)> = None;
+    for kind in KIND_WORDS {
+        let marker = format!(" ({kind})");
+        let mut from = rest.len();
+        while let Some(at) = rest[..from].rfind(&marker) {
+            let after = &rest[at + marker.len()..];
+            if let Some(reason) = after.strip_prefix(" skipped: ") {
+                return (
+                    rest[..at].to_string(),
+                    kind.to_string(),
+                    Some(reason.to_string()),
+                );
+            }
+            if after.is_empty() && bare.is_none() {
+                bare = Some((at, kind));
+            }
+            from = at;
+        }
+    }
+    match bare {
+        Some((at, kind)) => (rest[..at].to_string(), kind.to_string(), None),
+        None => (rest.to_string(), String::new(), None),
+    }
 }
 
 fn power_comment(comment: &str) -> Option<(u32, u32)> {

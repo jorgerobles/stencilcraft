@@ -82,8 +82,8 @@ the other strategies.
 | Decisions (ownership, non-laser policy) and ADR | operator, recorded in StencilCraft ADR | 03-10 | none |
 | Pure tool/strategy dispatch (std only, generic over tool and strategy ids) | StencilCraft `crates/dispatch`, portable to any repo | 03-02 | none |
 | Laser tool, Line/Fill strategies, per-operation settings, `export_report` | StencilCraft `crates/gcode` | 03-05 | none |
-| `Writer::set_passes` (branch from craft-libs origin/main) | craft-libs `crates/gcode` | 03-04 | **craft-libs PR #4636** (merged) |
-| Rev bump to the merged craft-libs revision | StencilCraft `Cargo.toml` / `Cargo.lock` | 03-09 | **rev-bump PR** |
+| ~~`Writer::set_passes` (branch from craft-libs origin/main)~~ | ~~craft-libs `crates/gcode`~~ | 03-04 | superseded 06-32: `set_passes` lives in this repo's `crates/gcode/src/writer.rs` |
+| ~~Rev bump to the merged craft-libs revision~~ | ~~StencilCraft `Cargo.toml` / `Cargo.lock`~~ | 03-09 | superseded 06-32: craft-libs is vendored; there is no rev bump |
 | Profile definitions, dedupe, prefs migration | StencilCraft `apps/stencilcraft` | 03-03 | none |
 | Profiles panel creator | StencilCraft `apps/stencilcraft` | 03-08 | none |
 | Surfaces and parity | StencilCraft CLI, MCP, desktop | 03-06 | none |
