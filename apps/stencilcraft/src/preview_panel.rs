@@ -257,6 +257,18 @@ impl GcodePreviewCache {
         self.state = GcodePreviewState::Cancelled;
     }
 
+    /// Forget this document's preview: the cache belongs to the live document, so a tab
+    /// switch or a new document starts from nothing. Two documents can share a revision
+    /// (both start at 0), so the key alone cannot tell them apart.
+    pub fn reset(&mut self) {
+        self.abandon();
+        self.key = None;
+        self.pending_since = None;
+        self.overlay = None;
+        self.line_index = None;
+        self.state = GcodePreviewState::Pending;
+    }
+
     /// Recompute now, skipping the debounce: a menu action wants the program at once.
     pub fn refresh_now(&mut self, revision: u64, settings: &GcodeSettings, doc: &Document) {
         self.key = Some(PreviewKey {
@@ -911,6 +923,34 @@ mod tests {
         cache.settle();
         assert!(matches!(cache.state(), GcodePreviewState::Ready { .. }));
         assert_eq!(cache.computations, 2, "the changed revision recomputes");
+    }
+
+    #[test]
+    fn a_new_live_document_starts_from_an_empty_preview() {
+        let settings = GcodeSettings::default();
+        let mut cache = GcodePreviewCache::default();
+        let first = laser_and_score();
+        cache.refresh(0, &settings, &first, 0.0);
+        cache.refresh(0, &settings, &first, 0.2);
+        cache.settle();
+        assert!(matches!(cache.state(), GcodePreviewState::Ready { .. }));
+        assert_eq!(cache.computations, 1);
+
+        // A tab switch lands here: same revision (0), different document.
+        cache.reset();
+        assert!(
+            matches!(cache.state(), GcodePreviewState::Pending),
+            "the previous document's preview is gone"
+        );
+        let second = Document::default();
+        cache.refresh(0, &settings, &second, 0.0);
+        cache.refresh(0, &settings, &second, 0.2);
+        cache.settle();
+        assert!(matches!(cache.state(), GcodePreviewState::Ready { .. }));
+        assert_eq!(
+            cache.computations, 2,
+            "the new document recomputes even at the same revision"
+        );
     }
 
     #[test]

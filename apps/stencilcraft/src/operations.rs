@@ -700,7 +700,7 @@ pub fn profile_key(kind: OperationKind, settings: &stencilcraft_doc::OperationSe
 }
 
 /// The largest profile id: profiles are stored in TOML, whose integers are signed 64-bit.
-const MAX_PROFILE_ID: u64 = i64::MAX as u64;
+pub(crate) const MAX_PROFILE_ID: u64 = i64::MAX as u64;
 
 /// The next free profile id after the highest in `profiles`, or `None` when the id space
 /// is used up. Id 0 is reserved and never handed out.
@@ -725,6 +725,8 @@ pub struct Extraction {
     pub created_definitions: usize,
     /// Operations skipped because their settings held a non-finite number.
     pub skipped_non_finite: usize,
+    /// Operations left out because the library already held the saved-profile cap.
+    pub skipped_at_capacity: usize,
     /// Extraction stopped early because no profile id was left to hand out.
     pub ids_exhausted: bool,
 }
@@ -759,6 +761,10 @@ pub fn extract_profiles(
             {
                 continue;
             }
+            if profiles.len() >= MAX_SAVED_PROFILES {
+                report.skipped_at_capacity += 1;
+                continue;
+            }
             let Some(id) = next_profile_id(&profiles.items) else {
                 report.ids_exhausted = true;
                 return report;
@@ -775,6 +781,10 @@ pub fn extract_profiles(
             report.added += 1;
             report.reused_definitions += 1;
         } else {
+            if profiles.len() >= MAX_SAVED_PROFILES {
+                report.skipped_at_capacity += 1;
+                continue;
+            }
             let Some(id) = next_profile_id(&profiles.items) else {
                 report.ids_exhausted = true;
                 return report;
@@ -1235,6 +1245,27 @@ mod tests {
         assert_eq!(report.added, 1);
         assert_eq!(report.skipped_non_finite, 1);
         assert_eq!(profiles.len(), 1);
+    }
+
+    #[test]
+    fn extraction_stops_at_the_saved_profile_cap_and_reports_the_rest() {
+        let mut definitions = Lenient::default();
+        let mut profiles = Lenient::default();
+        for n in 0..MAX_SAVED_PROFILES {
+            profiles.push(profile(n as u64 + 1, &format!("P{n}"), OperationKind::Cut));
+        }
+        let ops = [
+            operation(1, "New A", OperationKind::Engrave, 30.0),
+            operation(2, "New B", OperationKind::Engrave, 31.0),
+        ];
+        let report = extract_profiles(&mut profiles, &mut definitions, &ops);
+        assert_eq!(report.added, 0);
+        assert_eq!(report.skipped_at_capacity, 2);
+        assert_eq!(profiles.len(), MAX_SAVED_PROFILES);
+        assert!(
+            definitions.is_empty(),
+            "no definition is created for a profile that does not fit"
+        );
     }
 
     #[test]
