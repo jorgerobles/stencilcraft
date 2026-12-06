@@ -74,12 +74,30 @@ pub enum Ack {
 
 /// Reads what has arrived since a line was sent. `None` while the answer is still incomplete: read
 /// more and ask again with everything received so far. A rejection anywhere in the reply wins over
-/// an `ok`. The whole reply is searched, without copying it: unrelated lines may arrive before the
-/// answer, and how much to wait for is the sender's limit to set.
+/// an `ok`. Status reports (`<…>`), feedback messages (`[MSG:…]`) and Grbl's startup/parser-state
+/// lines (`>…`) are not acknowledgements, even when they end in `ok`; the rest is matched line by
+/// line, without copying the reply.
 pub fn parse_ack(reply: &str) -> Option<Ack> {
-    if reply.contains("error") || reply.contains("ALARM") {
+    let mut rejected = false;
+    let mut ok = false;
+    for line in reply.split(['\n', '\r']) {
+        let line = line.trim();
+        if line.is_empty()
+            || line.starts_with('<')
+            || line.starts_with('[')
+            || line.starts_with('>')
+        {
+            continue;
+        }
+        if line.starts_with("error") || line.starts_with("ALARM") {
+            rejected = true;
+        } else if line.split_whitespace().any(|word| word == "ok") {
+            ok = true;
+        }
+    }
+    if rejected {
         Some(Ack::Rejected)
-    } else if reply.contains("ok") {
+    } else if ok {
         Some(Ack::Ok)
     } else {
         None
@@ -133,6 +151,14 @@ mod tests {
         assert_eq!(parse_ack("ok\r\nerror:9\r\n"), Some(Ack::Rejected));
         assert_eq!(parse_ack("o"), None);
         assert_eq!(parse_ack(""), None);
+        // Startup and parser-state lines end in `ok` but do not acknowledge a sent line.
+        assert_eq!(parse_ack(">G54G20:ok\r\n"), None);
+        assert_eq!(parse_ack(">G54G20:o"), None);
+        assert_eq!(
+            parse_ack("[MSG:'$H'|'$X' to unlock]\r\nok\r\n"),
+            Some(Ack::Ok)
+        );
+        assert_eq!(parse_ack("<Idle|MPos:0,0,0>\r\n"), None);
     }
 
     #[test]
