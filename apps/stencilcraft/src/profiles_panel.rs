@@ -1,4 +1,5 @@
 use crate::StencilApp;
+use crate::i18n;
 use crate::operations;
 use craft_behavior::IconId;
 use craft_theme::{ControlSize, Srgba, Variant};
@@ -338,9 +339,12 @@ impl StencilApp {
                     .map(|profile| profile.name.clone())
                     .unwrap_or_default();
                 self.save_prefs();
-                format!("created profile {name}")
+                i18n::fill("created profile {name}", &[("name", &name)])
             }
-            Err(error) => format!("could not create profile: {error}"),
+            Err(error) => i18n::fill(
+                "could not create profile: {error}",
+                &[("error", &error.to_string())],
+            ),
         }
     }
 
@@ -497,17 +501,34 @@ impl StencilApp {
         }
     }
 
-    /// Write the profile library to a JSON file the user picks (OP-03).
+    /// Write the profile library to a JSON file the user picks (OP-03). Only the
+    /// profiles importing can take back are written: a Guide profile or an entry
+    /// the loader could not read would make the whole file fail to import.
     #[cfg(not(target_arch = "wasm32"))]
     fn export_profiles(&mut self) {
         let Some(path) = self.picker.save(&[], "profiles.json") else {
             return;
         };
-        let written = serde_json::to_string_pretty(&self.prefs.profiles)
+        let total = self.prefs.profiles.len();
+        let importable = exportable(&self.prefs.profiles);
+        let written = serde_json::to_string_pretty(&importable)
             .ok()
             .and_then(|json| std::fs::write(&path, json).ok());
         self.status = match written {
-            Some(()) => format!("exported profiles to {}", path.display()),
+            Some(()) => {
+                let mut status = format!(
+                    "exported {} profile(s) to {}",
+                    importable.len(),
+                    path.display()
+                );
+                if importable.len() < total {
+                    status.push_str(&format!(
+                        "; {} not importable omitted",
+                        total - importable.len()
+                    ));
+                }
+                status
+            }
             None => "could not export profiles".to_string(),
         };
     }
@@ -540,6 +561,13 @@ impl StencilApp {
                 if outcome.skipped > 0 {
                     status.push_str(&format!("; {} skipped", outcome.skipped));
                 }
+                if outcome.over_capacity > 0 {
+                    status.push_str(&format!(
+                        "; {} left out, the library holds {} profiles",
+                        outcome.over_capacity,
+                        operations::MAX_SAVED_PROFILES
+                    ));
+                }
                 self.status = status;
             }
             None => self.status = "could not import profiles".to_string(),
@@ -557,19 +585,36 @@ impl StencilApp {
     }
 }
 
+/// The profiles a file can carry and a later import can take back: readable, and
+/// with a real `(process, strategy)` pair. Guide and unknown kinds are left out,
+/// matching [`import_profile_list`]'s skip rule, so export and import agree.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn exportable(
+    profiles: &operations::Lenient<operations::Profile>,
+) -> Vec<&operations::Profile> {
+    profiles
+        .iter()
+        .filter(|profile| operations::pair_for_settings(profile.kind, &profile.settings).is_some())
+        .collect()
+}
+
 /// What importing a profile list did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ImportOutcome {
     pub added: usize,
     pub skipped: usize,
+    /// Profiles left out because the library was already at its saved-profile cap.
+    pub over_capacity: usize,
     pub refused: bool,
 }
 
 /// Merge a parsed profile list into the library. A file over the saved-profile
 /// cap is refused whole, so a huge import changes nothing. Each profile needs a
 /// real `(process, strategy)` pair; a Guide or unknown kind is skipped. Existing
-/// kind+settings are skipped, a missing or duplicate id gets the next free one,
-/// and the definition is reused or created by pair.
+/// kind+settings are skipped, a missing, duplicated or unstorable id gets the
+/// next free one, and the definition is reused or created by pair. The library
+/// never grows past [`operations::MAX_SAVED_PROFILES`]: the entries that do not
+/// fit are counted in [`ImportOutcome::over_capacity`].
 pub fn import_profile_list(
     imported: Vec<operations::Profile>,
     definitions: &mut operations::Lenient<operations::Definition>,
@@ -594,7 +639,14 @@ pub fn import_profile_list(
             outcome.skipped += 1;
             continue;
         }
-        if profile.id == 0 || profiles.iter().any(|p| p.id == profile.id) {
+        if profiles.len() >= operations::MAX_SAVED_PROFILES {
+            outcome.over_capacity += 1;
+            continue;
+        }
+        if profile.id == 0
+            || profile.id >= operations::MAX_PROFILE_ID
+            || profiles.iter().any(|p| p.id == profile.id)
+        {
             let Some(id) = operations::next_profile_id(&profiles[..]) else {
                 outcome.skipped += 1;
                 continue;
@@ -631,6 +683,13 @@ pub fn extraction_status(found: &operations::Extraction) -> String {
         parts.push(format!(
             "{} skipped (non-finite settings)",
             found.skipped_non_finite
+        ));
+    }
+    if found.skipped_at_capacity > 0 {
+        parts.push(format!(
+            "{} left out, the library holds {} profiles",
+            found.skipped_at_capacity,
+            operations::MAX_SAVED_PROFILES
         ));
     }
     if found.ids_exhausted {
@@ -816,6 +875,77 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn import_profiles_stops_at_the_remaining_capacity() {
+        let mut definitions = operations::Lenient::default();
+        let mut profiles = operations::Lenient::default();
+        for n in 0..operations::MAX_SAVED_PROFILES - 1 {
+            let mut profile = operations::Profile::new(
+                n as u64 + 2,
+                0,
+                format!("P{n}"),
+                stencilcraft_doc::OperationKind::Cut,
+                "#000000",
+            );
+            profile.settings.power = 50.0 + n as f64;
+            profiles.push(profile);
+        }
+        let outcome = import_profile_list(
+            vec![
+                imported("New A", stencilcraft_doc::OperationKind::Cut, 10.0),
+                imported("New B", stencilcraft_doc::OperationKind::Cut, 11.0),
+                imported("New C", stencilcraft_doc::OperationKind::Engrave, 12.0),
+            ],
+            &mut definitions,
+            &mut profiles,
+        );
+        assert_eq!(outcome.added, 1, "only the last free slot is filled");
+        assert_eq!(outcome.over_capacity, 2);
+        assert_eq!(profiles.len(), operations::MAX_SAVED_PROFILES);
+    }
+
+    #[test]
+    fn import_profiles_reassigns_an_id_too_large_to_hand_out_again() {
+        let mut definitions = operations::Lenient::default();
+        let mut profiles = operations::Lenient::default();
+        let mut profile = imported("Max", stencilcraft_doc::OperationKind::Cut, 10.0);
+        profile.id = u64::MAX;
+        let outcome = import_profile_list(vec![profile], &mut definitions, &mut profiles);
+        assert_eq!(outcome.added, 1);
+        assert_ne!(profiles[0].id, u64::MAX);
+        assert!(profiles[0].id < operations::MAX_PROFILE_ID);
+        assert_eq!(
+            operations::next_profile_id(&profiles[..]),
+            Some(profiles[0].id + 1),
+            "the library can still hand out ids after the import"
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn export_omits_guide_profiles_and_unreadable_entries() {
+        let mut cut = imported("Cut", stencilcraft_doc::OperationKind::Cut, 10.0);
+        cut.id = 1;
+        let guide = imported("Guide", stencilcraft_doc::OperationKind::Guide, 10.0);
+        let mut list = serde_json::to_value(vec![cut, guide]).unwrap();
+        list.as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({ "id": "not a number" }));
+        let loaded: operations::Lenient<operations::Profile> =
+            serde_json::from_value(list).unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded.unreadable_len(), 1);
+
+        let exportable = exportable(&loaded);
+        assert_eq!(exportable.len(), 1, "only the importable Cut profile");
+        assert_eq!(exportable[0].name, "Cut");
+        let json = serde_json::to_string(&exportable).unwrap();
+        let back: Vec<operations::Profile> = serde_json::from_str(&json)
+            .expect("what we export is a plain profile list import can read");
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].name, "Cut");
+    }
+
+    #[test]
     fn import_profiles_refuses_an_oversized_list_without_changing_anything() {
         let mut definitions = operations::Lenient::default();
         let mut profiles = operations::Lenient::default();
@@ -840,12 +970,14 @@ pub(crate) mod tests {
             reused_definitions: 1,
             created_definitions: 1,
             skipped_non_finite: 1,
+            skipped_at_capacity: 1,
             ids_exhausted: true,
         });
         assert!(status.contains("extracted 2 profile(s)"));
         assert!(status.contains("1 new definition(s)"));
         assert!(status.contains("1 reused definition(s)"));
         assert!(status.contains("non-finite"));
+        assert!(status.contains("1 left out"));
         assert!(status.contains("no profile id is left"));
     }
 }
