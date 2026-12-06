@@ -2005,6 +2005,8 @@ pub struct StencilApp {
     pub image_textures: std::collections::HashMap<u64, (usize, egui::TextureHandle)>,
     /// A placed image picked on the canvas (images select on their own, as in Silhouette).
     pub selected_image: Option<u64>,
+    /// Every picked placed image, in selection order; `selected_image` is the lead.
+    pub selected_images: Vec<u64>,
     /// An image being dragged: its id and the press point.
     pub image_drag: Option<(u64, egui::Pos2)>,
     /// The Trace panel's live preview.
@@ -2378,6 +2380,7 @@ impl StencilApp {
             click_draft: None,
             image_textures: std::collections::HashMap::new(),
             selected_image: None,
+            selected_images: Vec::new(),
             image_drag: None,
             trace_preview: None,
             trace_area_drag: None,
@@ -3612,9 +3615,16 @@ impl StencilApp {
 
     pub fn delete_selection(&mut self) {
         if self.selected_shapes.is_empty() {
-            if let Some(id) = self.selected_image.take() {
+            if self.selected_images.is_empty() {
+                if let Some(id) = self.selected_image.take() {
+                    self.run_command(Command::ImageRemove { id });
+                }
+                return;
+            }
+            for id in std::mem::take(&mut self.selected_images) {
                 self.run_command(Command::ImageRemove { id });
             }
+            self.selected_image = None;
             return;
         }
         let ids = self.selected_shapes.clone();
@@ -4505,6 +4515,7 @@ impl StencilApp {
             .iter()
             .map(|i| i.id)
             .find(|id| !before.contains(id));
+        self.selected_images = self.selected_image.into_iter().collect();
         if self.selected_image.is_some() {
             self.set_selection([]);
             self.status = "placed image (trace it from the Trace panel)".to_string();
@@ -8067,12 +8078,14 @@ impl StencilApp {
                     // only once the pointer has moved, so test where the button went down.
                     self.set_selection([]);
                     self.selected_image = Some(image);
+                    self.selected_images = vec![image];
                     self.image_drag = Some((image, press));
                 } else {
                     self.canvas_selection_start = Some(pointer);
                     if !self.canvas_selection_additive {
                         self.set_selection([]);
                         self.selected_image = None;
+                        self.selected_images.clear();
                     }
                 }
                 self.last_drag_delta = egui::Vec2::ZERO;
@@ -8095,11 +8108,14 @@ impl StencilApp {
                 } else {
                     self.set_selection(hit);
                     // No shape there: a placed image under the click is picked instead.
-                    self.selected_image = if hit.is_none() {
+                    self.selected_images = if hit.is_none() {
                         stencilcraft_ui_egui::hit_test_image(&doc, &view, pointer)
+                            .into_iter()
+                            .collect()
                     } else {
-                        None
+                        Vec::new()
                     };
+                    self.selected_image = self.selected_images.last().copied();
                 }
             }
             // Silhouette's point editing: double-click a shape to edit its points, double-click

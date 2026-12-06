@@ -2,12 +2,30 @@
 //! column heights. Unlike the bounding-box skyline, a concave piece can settle over a gap.
 
 use kurbo::{Affine, BezPath, PathEl, Rect};
-use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
+use tiny_skia::{
+    FillRule, FilterQuality, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform,
+};
 
-/// A part to pack: its paths and the tight bounds they occupy in the document.
+/// What a part is made of.
+pub(crate) enum Content<'a> {
+    /// Filled closed paths and stroked open ones (a shape or an attach group).
+    Paths(&'a [BezPath]),
+    /// A placed image's RGBA rows: its alpha is the silhouette that occupies the mat.
+    Alpha {
+        width: u32,
+        height: u32,
+        rgba: &'a [u8],
+    },
+}
+
+/// A part to pack: what it is made of, the rectangle it occupies before any turn, and the
+/// absolute turns to try.
 pub(crate) struct Part<'a> {
-    pub paths: &'a [BezPath],
+    pub content: Content<'a>,
+    /// The unturned rectangle: a path's bounds, or an image's placement.
     pub bounds: Rect,
+    /// Absolute turns to try, in degrees.
+    pub angles: Vec<f64>,
 }
 
 pub(crate) struct Packed {
@@ -56,13 +74,7 @@ struct Prepared {
 /// Packs `parts` into `area` with `cell`-sized voxels and `spacing` millimetres between solids.
 /// Returns `None` when the page/cell grid is too large to be useful; callers fall back to the
 /// bounding-box skyline.
-pub(crate) fn pack(
-    parts: &[Part<'_>],
-    angles: &[f64],
-    area: Rect,
-    cell: f64,
-    spacing: f64,
-) -> Option<Outcome> {
+pub(crate) fn pack(parts: &[Part<'_>], area: Rect, cell: f64, spacing: f64) -> Option<Outcome> {
     if cell <= 0.0 || !cell.is_finite() {
         return None;
     }
@@ -88,7 +100,7 @@ pub(crate) fn pack(
         .iter()
         .map(|part| {
             let mut budget = part_budget;
-            prepare(part, angles, cell, radius, &mut budget)
+            prepare(part, cell, radius, &mut budget)
         })
         .collect();
     let mut order: Vec<usize> = (0..parts.len()).collect();
@@ -169,31 +181,29 @@ const MAX_CELLS: usize = 8_000_000;
 /// evenly between parts so preparation does not depend on input order.
 const MAX_PREP_CELLS: usize = 64_000_000;
 
-fn prepare(
-    part: &Part<'_>,
-    angles: &[f64],
-    cell: f64,
-    radius: usize,
-    budget: &mut usize,
-) -> Option<Prepared> {
+fn prepare(part: &Part<'_>, cell: f64, radius: usize, budget: &mut usize) -> Option<Prepared> {
     if *budget == 0 {
         return None;
     }
+    // An image's silhouette is sampled once at the cell grid; each turn only rotates it.
+    let alpha = match &part.content {
+        Content::Paths(_) => None,
+        Content::Alpha {
+            width,
+            height,
+            rgba,
+        } => Some(alpha_pixmap(
+            *width,
+            *height,
+            rgba,
+            part.bounds,
+            cell,
+            budget,
+        )?),
+    };
     let mut out = Vec::new();
-    for &deg in angles {
-        let rot = Affine::rotate_about(deg.to_radians(), part.bounds.center());
-        let mut rotated = Vec::with_capacity(part.paths.len());
-        let mut bounds: Option<Rect> = None;
-        for path in part.paths {
-            let path = rot * path.clone();
-            if let Some(b) = stencilcraft_geom::bounds_of_shape(&path) {
-                bounds = Some(bounds.map_or(b, |a| a.union(b)));
-            }
-            rotated.push(path);
-        }
-        let Some(rb) = bounds else {
-            continue;
-        };
+    for &deg in &part.angles {
+        let rb = turned_bounds(part.bounds, deg);
         let (pw, ph) = ((rb.width() / cell).ceil(), (rb.height() / cell).ceil());
         if !(pw >= 1.0 && ph >= 1.0) {
             continue;
@@ -214,14 +224,53 @@ fn prepare(
         let Some(mut pixmap) = Pixmap::new(w, h) else {
             continue;
         };
-        let transform = Transform::from_scale(1.0 / cell as f32, 1.0 / cell as f32);
-        let mut paint = Paint {
-            anti_alias: true,
-            ..Paint::default()
-        };
-        paint.set_color_rgba8(0, 0, 0, 255);
-        for path in &rotated {
-            draw(&mut pixmap, &paint, path, rb, cell, transform);
+        match &part.content {
+            Content::Paths(paths) => {
+                let rot = Affine::rotate_about(deg.to_radians(), part.bounds.center());
+                let transform = Transform::from_scale(1.0 / cell as f32, 1.0 / cell as f32);
+                let mut paint = Paint {
+                    anti_alias: true,
+                    ..Paint::default()
+                };
+                paint.set_color_rgba8(0, 0, 0, 255);
+                for path in paths.iter() {
+                    draw(
+                        &mut pixmap,
+                        &paint,
+                        &(rot * path.clone()),
+                        rb,
+                        cell,
+                        transform,
+                    );
+                }
+            }
+            Content::Alpha { .. } => {
+                let Some(source) = alpha.as_ref() else {
+                    continue;
+                };
+                let centre = part.bounds.center();
+                let (cx, cy) = (
+                    ((centre.x - part.bounds.x0) / cell) as f32,
+                    ((centre.y - part.bounds.y0) / cell) as f32,
+                );
+                let (ox, oy) = (
+                    ((rb.x0 - part.bounds.x0) / cell) as f32,
+                    ((rb.y0 - part.bounds.y0) / cell) as f32,
+                );
+                let transform = Transform::from_rotate_at(deg.to_radians() as f32, cx, cy)
+                    .post_translate(-ox, -oy);
+                pixmap.draw_pixmap(
+                    0,
+                    0,
+                    source.as_ref(),
+                    &PixmapPaint {
+                        quality: FilterQuality::Nearest,
+                        ..PixmapPaint::default()
+                    },
+                    transform,
+                    None,
+                );
+            }
         }
         let Some(solid) = solid(&pixmap) else {
             continue;
@@ -256,6 +305,76 @@ fn prepare(
     }
     let area = out.iter().map(|a| a.area).max().unwrap_or(0);
     Some(Prepared { angles: out, area })
+}
+
+/// The bounds of `rect` turned about its centre by `deg`, or `rect` itself when upright.
+pub(crate) fn turned_bounds(rect: Rect, deg: f64) -> Rect {
+    if deg == 0.0 {
+        return rect;
+    }
+    let rot = Affine::rotate_about(deg.to_radians(), rect.center());
+    let corners = [
+        (rect.x0, rect.y0),
+        (rect.x1, rect.y0),
+        (rect.x1, rect.y1),
+        (rect.x0, rect.y1),
+    ]
+    .map(|(x, y)| rot * kurbo::Point::new(x, y));
+    let xs = corners.map(|p| p.x);
+    let ys = corners.map(|p| p.y);
+    let (x0, x1) = xs
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+            (lo.min(*v), hi.max(*v))
+        });
+    let (y0, y1) = ys
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+            (lo.min(*v), hi.max(*v))
+        });
+    Rect::new(x0, y0, x1, y1)
+}
+
+/// The image's alpha sampled onto the cell grid, premultiplied white: a covered cell is
+/// opaque and a transparent one is empty, so the packer sees the silhouette, not the frame.
+fn alpha_pixmap(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    bounds: Rect,
+    cell: f64,
+    budget: &mut usize,
+) -> Option<Pixmap> {
+    if width == 0 || height == 0 || !(bounds.width() > 0.0 && bounds.height() > 0.0) {
+        return None;
+    }
+    let sw = (bounds.width() / cell).ceil().max(1.0);
+    let sh = (bounds.height() / cell).ceil().max(1.0);
+    let cells = (sw as usize).saturating_mul(sh as usize);
+    if cells > MAX_CELLS || cells > *budget {
+        return None;
+    }
+    *budget -= cells;
+    let (sw, sh) = (sw as u32, sh as u32);
+    let mut data = Vec::with_capacity((sw as usize).saturating_mul(sh as usize).saturating_mul(4));
+    for y in 0..sh {
+        for x in 0..sw {
+            let mm_x = bounds.x0 + (f64::from(x) + 0.5) * cell;
+            let mm_y = bounds.y0 + (f64::from(y) + 0.5) * cell;
+            let px = (((mm_x - bounds.x0) / bounds.width()) * f64::from(width)) as u32;
+            let py = (((mm_y - bounds.y0) / bounds.height()) * f64::from(height)) as u32;
+            let alpha = rgba
+                .get(
+                    (py.min(height - 1) as usize * width as usize + px.min(width - 1) as usize) * 4
+                        + 3,
+                )
+                .copied()
+                .unwrap_or(0);
+            data.extend_from_slice(&[alpha, alpha, alpha, alpha]);
+        }
+    }
+    let size = tiny_skia::IntSize::from_wh(sw, sh)?;
+    Pixmap::from_vec(data, size)
 }
 
 fn draw(
