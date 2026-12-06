@@ -386,18 +386,15 @@ impl StencilApp {
             return;
         };
         for id in ids {
-            // An operation holding placed images or running Raster keeps its kind:
-            // the engine refuses to move it to a vector kind. Its settings still
-            // take the profile's.
-            let keeps_kind = self.engine.doc.operations.iter().any(|op| {
-                op.id == *id
-                    && (op.settings.strategy == Some(stencilcraft_doc::Strategy::Raster)
-                        || op
-                            .members
-                            .iter()
-                            .any(|member| self.engine.doc.get_image(*member).is_some()))
-            });
-            let mut commands = vec![
+            // The kind first: a settings block carrying a strategy only validates once the
+            // operation is Engrave, and setting it after would wipe the very strategy we
+            // just applied. Then the settings and the colour, and the members never move:
+            // they are geometry, not a strategy decision.
+            let commands = vec![
+                DocumentCommand::OperationSetKind {
+                    id: *id,
+                    kind: profile.kind,
+                },
                 DocumentCommand::OperationSetSettings {
                     id: *id,
                     settings: profile.settings.clone(),
@@ -408,15 +405,6 @@ impl StencilApp {
                     color: Some(profile.color.clone()),
                 },
             ];
-            if !keeps_kind {
-                commands.insert(
-                    0,
-                    DocumentCommand::OperationSetKind {
-                        id: *id,
-                        kind: profile.kind,
-                    },
-                );
-            }
             for command in commands {
                 if let Err(error) = self.run_command_result(Command::Document(command)) {
                     self.status = format!("could not link profile {}: {error}", profile.name);
@@ -751,6 +739,79 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_raster_profile_turns_a_cut_operation_holding_an_image_raster() {
+        use stencilcraft_doc::{OperationKind, RasterSettings, Strategy};
+
+        let mut app = StencilApp::new(None);
+        app.place_image(stencilcraft_doc::RasterImage {
+            id: 0,
+            name: "line-and-photo.png".to_string(),
+            x_mm: 0.0,
+            y_mm: 0.0,
+            width_mm: 10.0,
+            height_mm: 10.0,
+            rotation_deg: 0.0,
+            width_px: 120,
+            height_px: 144,
+            png_base64: String::new().into(),
+            original_png_base64: None,
+        });
+        let image = app.engine.doc.images[0].id;
+        app.run_command(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        let shape = app
+            .engine
+            .doc
+            .shapes()
+            .map(|shape| shape.id)
+            .next()
+            .expect("one shape");
+        // The journey: a Line operation holding the shape, and the image landing in it
+        // (a Geometry drag or "Add selection to the operation").
+        app.run_command_result(Command::Document(DocumentCommand::OperationCreate {
+            name: "cut".to_string(),
+            kind: OperationKind::Cut,
+            settings: stencilcraft_doc::OperationSettings::default(),
+            color: None,
+            icon: None,
+            members: vec![shape],
+        }))
+        .expect("operation.create");
+        let op = app.engine.doc.operations[0].id;
+        app.run_command_result(Command::Document(DocumentCommand::OperationAddMembers {
+            id: op,
+            ids: vec![image],
+        }))
+        .expect("operation.add-members");
+        let mut profile =
+            operations::Profile::new(5, 0, "Laser · Raster", OperationKind::Engrave, "#4fb58a");
+        profile.settings = stencilcraft_doc::OperationSettings {
+            strategy: Some(Strategy::Raster),
+            raster: Some(RasterSettings::default()),
+            ..Default::default()
+        };
+        app.prefs.profiles.push(profile);
+        let index = app.prefs.profiles.len() - 1;
+
+        app.apply_profile_to_selection(index, &[op]);
+
+        let op = &app.engine.doc.operations[0];
+        assert_eq!(
+            op.effective_strategy(),
+            Strategy::Raster,
+            "the profile's Raster strategy is applied; status: {}",
+            app.status
+        );
+        assert_eq!(op.kind, OperationKind::Engrave);
+        assert_eq!(op.members, vec![shape, image], "the members stay");
+        assert!(app.status.contains("linked"), "status: {}", app.status);
+    }
+
+    #[test]
     fn linking_a_profile_to_a_photo_operation_keeps_its_raster_kind() {
         use stencilcraft_doc::{OperationKind, RasterSettings, Strategy};
 
@@ -783,6 +844,10 @@ pub(crate) mod tests {
             members: vec![image],
         }))
         .expect("operation.create");
+        eprintln!(
+            "DEBUG after create {:?}",
+            app.engine.doc.operations[0].members
+        );
         let op = app.engine.doc.operations[0].id;
 
         // A weak Raster profile: the same kind and strategy the photo operation
