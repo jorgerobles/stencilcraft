@@ -16,6 +16,8 @@
 //! are the caller's business. Depends on no other Craft crate.
 
 use std::fmt::Write as _;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum Error {
@@ -24,6 +26,9 @@ pub enum Error {
     Settings(String),
     #[error("a vertex is not finite")]
     NotFinite,
+    /// A preview job asked to stop between strokes.
+    #[error("cancelled")]
+    Cancelled,
 }
 
 /// Most repeated passes a job may ask for: past this the settings are a mistake, not a thick
@@ -165,6 +170,10 @@ pub struct Writer {
     settings: Settings,
     /// No comments, shortest coordinates: see [`Writer::bare`].
     bare: bool,
+    /// A preview job's stop request, checked between strokes.
+    cancel: Option<Arc<AtomicBool>>,
+    /// A preview job's count of strokes written, for its progress line.
+    strokes: Option<Arc<AtomicU64>>,
 }
 
 impl Writer {
@@ -175,6 +184,8 @@ impl Writer {
             out: String::with_capacity(4096),
             settings,
             bare: false,
+            cancel: None,
+            strokes: None,
         };
         w.comment(banner);
         let _ = writeln!(w.out, "G21 ; millimetres");
@@ -200,7 +211,27 @@ impl Writer {
             out: "G21\nG90\nG17\nM5\n".to_string(),
             settings,
             bare: true,
+            cancel: None,
+            strokes: None,
         })
+    }
+
+    /// Lets a preview job stop the writer between strokes and reads how many strokes it wrote.
+    pub fn watch(&mut self, cancel: Arc<AtomicBool>, strokes: Arc<AtomicU64>) {
+        self.cancel = Some(cancel);
+        self.strokes = Some(strokes);
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+    }
+
+    fn count_stroke(&self) {
+        if let Some(strokes) = &self.strokes {
+            strokes.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// Changes the feed rate for the contours that follow.
@@ -249,6 +280,9 @@ impl Writer {
         closed: bool,
         power: u32,
     ) -> Result<(), Error> {
+        if self.cancelled() {
+            return Err(Error::Cancelled);
+        }
         check_power("power", power)?;
         let Some(&first) = points.first() else {
             return Ok(());
@@ -291,6 +325,7 @@ impl Writer {
             // Never rapid with the beam on, whatever the mode or controller.
             let _ = writeln!(self.out, "M5");
         }
+        self.count_stroke();
         Ok(())
     }
 
@@ -301,6 +336,9 @@ impl Writer {
     /// line is self-contained. Every rapid happens with the laser off. The whole slice is
     /// validated before a byte is written, so a refused line leaves the program unchanged.
     pub fn scan_line(&mut self, moves: &[ScanMove]) -> Result<(), Error> {
+        if self.cancelled() {
+            return Err(Error::Cancelled);
+        }
         if moves.is_empty() {
             return Ok(());
         }
@@ -358,6 +396,7 @@ impl Writer {
             }
             let _ = writeln!(self.out, "M5");
         }
+        self.count_stroke();
         Ok(())
     }
 

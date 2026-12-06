@@ -10,7 +10,7 @@ use stencilcraft_dispatch::{DispatchError, StrategyEmit, ToolDriver};
 use stencilcraft_doc::{Operation, Process, Strategy};
 use stencilcraft_geom::path_to_polylines;
 
-use crate::{GcodeError, GcodeSettings, MAX_PASSES, MAX_POWER, Writer};
+use crate::{GcodeError, GcodeSettings, MAX_PASSES, Writer};
 
 /// One operation and the polylines its member shapes flatten to, in member order.
 pub struct Block<'a> {
@@ -76,23 +76,6 @@ pub struct Sink<'w> {
 /// The Laser tool driver: effective power, feed and passes, plus the contour strategies.
 pub struct Laser;
 
-impl Laser {
-    /// Percent of [`MAX_POWER`] as an `S` word, rounded; a value that is not a finite 0..=100 is
-    /// refused before the cast.
-    fn scaled_power(percent: f64, operation: &str) -> Result<u32, DispatchError> {
-        if !percent.is_finite() || !(0.0..=100.0).contains(&percent) {
-            return Err(DispatchError::Failed(
-                GcodeError::Invalid(format!(
-                    "operation {operation}: power {percent} percent is outside 0..=100 or not finite"
-                ))
-                .to_string(),
-            ));
-        }
-        let scaled = (percent / 100.0 * f64::from(MAX_POWER)).round();
-        Ok(scaled.max(0.0) as u32)
-    }
-}
-
 impl<'a, 'w> ToolDriver<Process, Strategy, Block<'a>, Sink<'w>> for Laser {
     fn tool(&self) -> Process {
         Process::Laser
@@ -135,16 +118,7 @@ impl<'a, 'w> ToolDriver<Process, Strategy, Block<'a>, Sink<'w>> for Laser {
             .map_err(|e| failed(format!("operation {}: {e}", op.name)))?;
 
         // Effective power: operation percent above 0, else the old per-kind fallback.
-        let power = if op.settings.power > 0.0 {
-            Laser::scaled_power(op.settings.power, &op.name)?
-        } else {
-            match op.kind {
-                stencilcraft_doc::OperationKind::Engrave => {
-                    settings.engrave_power.unwrap_or(settings.power)
-                }
-                _ => settings.power,
-            }
-        };
+        let power = crate::operation_power(op, settings).map_err(|e| failed(e.to_string()))?;
         sink.power = power;
 
         if passes > 1 {
