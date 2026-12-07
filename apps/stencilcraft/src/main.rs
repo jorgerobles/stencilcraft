@@ -61,6 +61,8 @@ mod control;
 mod design_file_compatibility;
 mod distort_tool;
 mod doc_tabs;
+mod e2e_access;
+mod e2e_bridge;
 mod effects;
 mod erase_colour;
 mod file_menu;
@@ -2055,6 +2057,13 @@ pub struct StencilApp {
     pub control_port: Option<u16>,
     /// Queued control requests, handled on the UI thread against `engine`.
     pub control_jobs: Option<control::Jobs>,
+    /// Events a `ui.input` request queued, fed to egui one per frame (see `e2e_bridge`).
+    pub synthetic_events: std::collections::VecDeque<egui::Event>,
+    pub synthetic_pos: Option<egui::Pos2>,
+    /// Frames still to draw after the last queued event, so egui's one-frame-late widget results land.
+    pub synthetic_settle: u8,
+    /// The controls of the last frame, kept for `ui.find` while the control port is on.
+    pub access_controls: Option<e2e_access::Shared>,
     /// Settings of the Transform, Replicate, Offset, Modify and Point Editing panels.
     pub panels: panels::PanelState,
     /// Nightly session-health handle (empty in stable builds).
@@ -2416,6 +2425,10 @@ impl StencilApp {
             settings_store: None,
             control_port: None,
             control_jobs: None,
+            synthetic_events: std::collections::VecDeque::new(),
+            synthetic_pos: None,
+            synthetic_settle: 0,
+            access_controls: None,
             panels: panels::PanelState::default(),
             nightly_session: nightly_session::shared(),
             unclean_notice_shown: false,
@@ -2436,6 +2449,10 @@ impl StencilApp {
         for job in pending {
             if let Some(path) = screenshot_request(&job.line) {
                 request_screenshot(ctx, path, job);
+                continue;
+            }
+            if let Some(reply) = self.e2e_request(&job.line) {
+                let _ = job.reply.send(reply);
                 continue;
             }
             if let Some((id, ids)) = select_request(&job.line) {
@@ -2545,6 +2562,7 @@ impl StencilApp {
         if let Some(port) = self.control_port {
             let ctx = cc.egui_ctx.clone();
             self.control_jobs = control::serve(port, move || ctx.request_repaint());
+            self.access_controls = Some(e2e_access::install(&cc.egui_ctx));
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -8654,6 +8672,7 @@ impl eframe::App for StencilApp {
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         self.sync_language(ctx);
+        self.feed_synthetic_event(ctx, raw_input);
         if let Some(mut menu) = self.native_menu.take() {
             menu.poll(self, ctx, raw_input);
             self.native_menu = Some(menu);
