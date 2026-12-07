@@ -64,12 +64,11 @@ means porting the shell. That is a decision for its own ADR, not a prerequisite 
 
 ## Consequences
 
-- The first scenarios, run against the placed-image box of the Phase 6 branch, found a defect no
-  kittest scenario could: dragging a corner handle scaled the image freely, not in proportion,
+- The first regression found this way is in this change: dragging a corner handle of a placed image
+  scaled it freely, not in proportion. The box dropped its proportional rule a frame into the drag
   because the app read the part under the pointer (`hovered`), empty once the pointer leaves the
-  handle, and not the part held through the drag (`held`). That scenario and its fix ship with the
-  image box, in the PR that stacks on Phase 6. The shapes' selection box on `main` reads its part
-  the same way (`hovered.or(picked)`); whether it shares the defect is not checked here.
+  handle, and not the part held through the drag (`held`). The shapes' selection box reads its part
+  the same way and was left alone: its behaviour is today's, and changing it is a separate decision.
 - Writing the first scenarios showed what a driver for egui must do: hover before a press, send a
   press and its release on consecutive frames, wait for the view to stop moving after start-up, keep
   drawing after the last event. `session.rs` and `e2e_bridge.rs` carry those rules.
