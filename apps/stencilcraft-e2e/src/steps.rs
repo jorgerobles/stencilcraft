@@ -245,6 +245,26 @@ impl World {
                 };
                 drag(session, inside(image(&state)?)?, (*dx, *dy))
             }
+            s if s.starts_with("I drag the rotate knob by ") => {
+                let by = numbers(&s["I drag the rotate knob by ".len()..]);
+                let [dx, dy] = by.as_slice() else {
+                    return Err(format!("`{s}` needs two numbers"));
+                };
+                let found = session.call("ui.find", json!({"name_contains": "otate"}))?;
+                let knob = found["matches"]
+                    .as_array()
+                    .and_then(|m| m.first())
+                    .ok_or("no control named Rotate on screen")?;
+                drag(session, centre(knob)?, (*dx, *dy))
+            }
+            "the image is turned" => {
+                let turned = image(&state)?["rotation_deg"].as_f64().unwrap_or(0.0);
+                if turned.abs() > 1.0 {
+                    Ok(())
+                } else {
+                    Err(format!("the image turned {turned} degrees"))
+                }
+            }
             other => Err(format!("no step matches `{other}`")),
         }
     }
