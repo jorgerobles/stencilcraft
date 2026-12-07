@@ -168,17 +168,14 @@ impl StencilApp {
             .images
             .iter()
             .map(|image| {
-                let (x, y) = (image.x_mm, image.y_mm);
-                let (w, h) = (image.width_mm, image.height_mm);
-                let corners = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
-                    .map(|(x, y)| corner(craft_behavior::kurbo::Point::new(x, y)));
                 json!({
                     "id": image.id,
                     "x_mm": image.x_mm,
                     "y_mm": image.y_mm,
                     "width_mm": image.width_mm,
                     "height_mm": image.height_mm,
-                    "corners": corners,
+                    "rotation_deg": image.rotation_deg,
+                    "corners": image.corners().map(corner),
                 })
             })
             .collect();

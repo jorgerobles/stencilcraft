@@ -7625,7 +7625,10 @@ impl StencilApp {
                         self.image_box_preview = None;
                     }
                     if self.image_box_preview.is_none() {
-                        self.box_part = r.hovered.or(r.picked);
+                        // The part held through a drag first: `hovered` is where a press would land
+                        // and is empty once the pointer leaves the handle, which would drop the
+                        // corners' proportional rule a frame into the drag.
+                        self.box_part = r.held.or(r.hovered).or(r.picked);
                     }
                     if let Some(corners) = self.image_box_preview
                         && let Some((_, texture)) = self.image_textures.get(&id)
