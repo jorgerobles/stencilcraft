@@ -31,3 +31,10 @@ Feature: A placed image on the real canvas
     Then the image is bigger than remembered
     When I press Ctrl+Z
     Then the image has the size it had
+
+  @weston
+  Scenario: Dragging the round knob above the picked image turns it
+    Given the app shows "apps/stencilcraft/specs/weston/placed-photo.stencilcraft"
+    When I click inside the image
+    And I drag the rotate knob by 60, 0
+    Then the image is turned
