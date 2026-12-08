@@ -133,14 +133,15 @@ fn rasterize_paths(paths: &[kurbo::BezPath], cell_mm: f64) -> Option<Rasterized>
     let mut edges: Vec<(f64, f64, f64, f64)> = Vec::new();
     for polyline in &polylines {
         let points = &polyline.points;
-        if points.len() < 2 {
+        // An open subpath encloses no region: its edges would add crossings that flip
+        // even-odd spans inside a closed region and leave part of it unburned.
+        if !polyline.closed || points.len() < 2 {
             continue;
         }
         for pair in points.windows(2) {
             edges.push((pair[0].x, pair[0].y, pair[1].x, pair[1].y));
         }
-        if polyline.closed
-            && let (Some(first), Some(last)) = (points.first(), points.last())
+        if let (Some(first), Some(last)) = (points.first(), points.last())
             && first != last
         {
             edges.push((last.x, last.y, first.x, first.y));
@@ -264,6 +265,48 @@ impl AsScan for stencilcraft_doc::RasterSettings {
                 stencilcraft_doc::DitherMethod::Bayer => ScanDither::Bayer,
                 stencilcraft_doc::DitherMethod::ErrorDiffusion => ScanDither::ErrorDiffusion,
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rasterize_paths;
+    use kurbo::BezPath;
+
+    #[test]
+    fn an_open_subpath_encloses_nothing() {
+        let mut path = BezPath::new();
+        path.move_to((0.0, 0.0));
+        path.line_to((10.0, 0.0));
+        assert!(
+            rasterize_paths(&[path], 1.0).is_none(),
+            "an open line has no region to fill"
+        );
+    }
+
+    #[test]
+    fn an_open_subpath_does_not_cut_the_closed_region() {
+        let mut path = BezPath::new();
+        path.move_to((0.0, 0.0));
+        path.line_to((10.0, 0.0));
+        path.line_to((10.0, 10.0));
+        path.line_to((0.0, 10.0));
+        path.close_path();
+        // An open line through the square: its crossings would flip even-odd spans.
+        path.move_to((5.0, -1.0));
+        path.line_to((5.0, 11.0));
+
+        let out = rasterize_paths(&[path], 1.0).expect("the square rasterizes");
+        let cols = out.width_px as usize;
+        for row in 4..8 {
+            for col in 6..10 {
+                let index = (row * cols + col) * 4;
+                assert_eq!(
+                    out.rgba[index], 0,
+                    "cell ({col}, {row}) right of the open line stays burned"
+                );
+            }
         }
     }
 }

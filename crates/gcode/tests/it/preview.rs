@@ -245,3 +245,44 @@ fn a_skipped_header_still_names_its_operation_and_reason() {
         PreviewStatus::Skipped("raster has no image".to_string())
     );
 }
+
+#[test]
+fn an_operation_name_with_a_colon_keeps_its_warning_reason()
+-> Result<(), Box<dyn std::error::Error>> {
+    // The writer names an operation with `operation <name>: <reason>`; a name that
+    // contains ": " must still match as a whole, or the preview loses the reason.
+    let text = "\
+; operation cut: detail (cut)
+M5
+";
+    let warnings =
+        vec!["operation cut: detail: Fill skipped 1 path(s) with no closed region".to_string()];
+    let preview = parse_with_warnings(text, &warnings)?;
+    assert_eq!(preview.operations[0].name, "cut: detail");
+    assert_eq!(
+        preview.operations[0].status,
+        PreviewStatus::Empty("Fill skipped 1 path(s) with no closed region".to_string())
+    );
+    Ok(())
+}
+
+#[test]
+fn an_operation_name_holding_a_skipped_marker_keeps_its_name()
+-> Result<(), Box<dyn std::error::Error>> {
+    // A name that itself looks like a skipped pass; the writer appends the real kind
+    // suffix, so the header still ends in ` (cut)` and the operation ran.
+    let text = "\
+; operation part (cut) skipped: draft (cut)
+M5
+";
+    let preview = parse(text)?;
+    let op = &preview.operations[0];
+    assert_eq!(op.name, "part (cut) skipped: draft");
+    assert_eq!(op.kind, "cut");
+    assert_eq!(
+        op.status,
+        PreviewStatus::Empty("no path emitted".to_string()),
+        "the header names an emitted-eligible operation, not a skipped pass"
+    );
+    Ok(())
+}

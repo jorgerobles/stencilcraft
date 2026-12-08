@@ -1467,6 +1467,8 @@ fn send_mode(app: &StencilApp, label: &str, mode: crate::send_modes::SendMode) -
 }
 
 fn machine(app: &StencilApp) -> Vec<MenuEntry<A>> {
+    // A photo-only document still burns scan lines: images are geometry too.
+    let has_geometry = app.engine.doc.shape_count() > 0 || !app.engine.doc.images.is_empty();
     vec![
         item("Send…", A::ShowSend).shortcut(kbd(CMD, Key::L)).into(),
         item(
@@ -1508,13 +1510,9 @@ fn machine(app: &StencilApp) -> Vec<MenuEntry<A>> {
             A::Machine(crate::machine_menu::MachineAction::TestCut),
         )
         .into(),
-        when(
-            "Dry Run (G-code)",
-            A::DryRun,
-            app.engine.doc.shape_count() > 0,
-        ),
+        when("Dry Run (G-code)", A::DryRun, has_geometry),
         item("Cut", A::Machine(crate::machine_menu::MachineAction::Cut))
-            .enabled(app.engine.doc.shape_count() > 0)
+            .enabled(has_geometry)
             .into(),
         todo("Pause"),
         when("Cancel", A::CancelSend, app.send.busy),
@@ -1643,6 +1641,37 @@ mod tests {
                 .find(|(p, _, _)| p == path)
                 .unwrap_or_else(|| panic!("no menu row {path:?}"));
             assert!(row.1, "the menu row {path:?} is enabled on a document");
+        }
+    }
+
+    #[test]
+    fn a_photo_only_document_can_dry_run_and_cut() {
+        let mut app = StencilApp::new(None);
+        app.place_image(stencilcraft_doc::RasterImage {
+            id: 0,
+            name: "photo.png".to_string(),
+            x_mm: 0.0,
+            y_mm: 0.0,
+            width_mm: 10.0,
+            height_mm: 10.0,
+            rotation_deg: 0.0,
+            width_px: 1,
+            height_px: 1,
+            png_base64: String::new().into(),
+            original_png_base64: None,
+        });
+        assert_eq!(app.engine.doc.shape_count(), 0, "no vector shapes");
+        let mut out = Vec::new();
+        leaves(&build(&app), "", &mut out);
+        for path in ["Machine › Dry Run (G-code)", "Machine › Cut"] {
+            let row = out
+                .iter()
+                .find(|(p, _, _)| p == path)
+                .unwrap_or_else(|| panic!("no menu row {path:?}"));
+            assert!(
+                row.1,
+                "the menu row {path:?} is enabled for a document made only of placed images"
+            );
         }
     }
 

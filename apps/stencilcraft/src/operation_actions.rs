@@ -170,7 +170,7 @@ impl StencilApp {
         self.add_shapes_to_operation(id, &ids);
     }
 
-    /// Add the geometry selection to the current operation: the selected shapes and the
+    /// Add the geometry selection to the current operation: the selected shapes and every
     /// selected image alike, whatever the operation's strategy.
     pub(crate) fn add_selected_to_current_operation(&mut self) {
         let Some(id) = self.current_operation_id() else {
@@ -178,10 +178,17 @@ impl StencilApp {
             return;
         };
         let mut ids = self.selected_shapes.clone();
-        if let Some(image) = self.selected_image
-            && !ids.contains(&image)
+        // `selected_images` is the whole image selection; `selected_image` is only its
+        // lead, and is `None` when shapes are selected too.
+        for image in self
+            .selected_images
+            .iter()
+            .copied()
+            .chain(self.selected_image)
         {
-            ids.push(image);
+            if !ids.contains(&image) {
+                ids.push(image);
+            }
         }
         self.add_shapes_to_operation(id, &ids);
     }
@@ -327,6 +334,66 @@ mod tests {
             app.status.contains("image"),
             "the status names what was added: {}",
             app.status
+        );
+    }
+
+    #[test]
+    fn adding_the_selection_takes_every_selected_image() {
+        let mut app = StencilApp::new(None);
+        let place = |app: &mut StencilApp, name: &str| {
+            let image = stencilcraft_doc::RasterImage {
+                id: 0,
+                name: name.to_string(),
+                x_mm: 0.0,
+                y_mm: 0.0,
+                width_mm: 10.0,
+                height_mm: 10.0,
+                rotation_deg: 0.0,
+                width_px: 1,
+                height_px: 1,
+                png_base64: "x".into(),
+                original_png_base64: None,
+            };
+            match app.engine.run(Command::ImagePlace { image }) {
+                Ok(stencilcraft_engine::Effect::ImageAdded { id }) => id,
+                other => panic!("image.place: {other:?}"),
+            }
+        };
+        let first = place(&mut app, "first.png");
+        let second = place(&mut app, "second.png");
+        app.run_command(Command::Document(DocumentCommand::OperationCreate {
+            name: "Cut".to_string(),
+            kind: stencilcraft_doc::OperationKind::Cut,
+            settings: Default::default(),
+            color: None,
+            icon: None,
+            members: vec![first],
+        }));
+        let cut = app
+            .engine
+            .doc
+            .operations
+            .iter()
+            .find(|op| op.name == "Cut")
+            .map(|op| op.id)
+            .expect("a cut operation");
+        app.op_selection = crate::ui_e2e::one_selection(OpKey::Op(cut));
+        app.selected_images = vec![first, second];
+        app.selected_image = None;
+
+        app.add_selected_to_current_operation();
+
+        let op = app
+            .engine
+            .doc
+            .operations
+            .iter()
+            .find(|op| op.id == cut)
+            .expect("the operation stays");
+        assert_eq!(
+            op.members,
+            vec![first, second],
+            "the selection joins with every image, not only its lead"
         );
     }
 

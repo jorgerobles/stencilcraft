@@ -50,9 +50,7 @@ impl StencilApp {
                     keys.push(GeoKey::Image(id));
                 }
             }
-            if self.selected_shapes != self.geo_synced
-                || keys.len() != self.geo_selection.items.len()
-            {
+            if self.selected_shapes != self.geo_synced || keys != self.geo_selection.items {
                 self.geo_selection =
                     Selection::new(keys.clone(), keys.last().copied(), keys.first().copied());
                 self.geo_synced = self.selected_shapes.clone();
@@ -569,6 +567,43 @@ mod tests {
         app.follow_geometry_selection(true);
         assert!(app.selected_shapes.is_empty());
         assert!(app.geo_synced.is_empty());
+    }
+
+    #[test]
+    fn the_tree_follows_a_canvas_switch_between_two_images() {
+        let mut app = StencilApp::new(None);
+        let place = |app: &mut StencilApp, name: &str| {
+            app.place_image(stencilcraft_doc::RasterImage {
+                id: 0,
+                name: name.to_string(),
+                x_mm: 0.0,
+                y_mm: 0.0,
+                width_mm: 10.0,
+                height_mm: 10.0,
+                rotation_deg: 0.0,
+                width_px: 1,
+                height_px: 1,
+                png_base64: String::new().into(),
+                original_png_base64: None,
+            });
+            app.selected_image.expect("the placed image is selected")
+        };
+        let first = place(&mut app, "first.png");
+        let second = place(&mut app, "second.png");
+
+        app.selected_images = vec![first];
+        app.selected_image = Some(first);
+        app.sync_geometry_with_selection();
+        assert_eq!(app.geo_selection.items, vec![GeoKey::Image(first)]);
+
+        app.selected_images = vec![second];
+        app.selected_image = Some(second);
+        app.sync_geometry_with_selection();
+        assert_eq!(
+            app.geo_selection.items,
+            vec![GeoKey::Image(second)],
+            "one image replaces another, same count: the tree follows the new row"
+        );
     }
 
     #[test]

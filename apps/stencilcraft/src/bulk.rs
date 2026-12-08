@@ -112,14 +112,21 @@ impl StencilApp {
 
     /// Bulk "new operation" actions: confirm first when the affected object
     /// count exceeds `UserPrefs.bulk_confirm_threshold` (D-07). The selection is taken as
-    /// it is — shapes and the selected image alike — because creating an operation is the
-    /// person's action, not a reaction to the kind of geometry selected.
+    /// it is — shapes and every selected image alike — because creating an operation is
+    /// the person's action, not a reaction to the kind of geometry selected.
     pub(crate) fn request_bulk(&mut self, kind: BulkKind) {
         let mut geometry = self.selected_shapes.clone();
-        if let Some(image) = self.selected_image
-            && !geometry.contains(&image)
+        // `selected_images` is the whole image selection; `selected_image` is only its
+        // lead, and is `None` when shapes are selected too.
+        for image in self
+            .selected_images
+            .iter()
+            .copied()
+            .chain(self.selected_image)
         {
-            geometry.push(image);
+            if !geometry.contains(&image) {
+                geometry.push(image);
+            }
         }
         if geometry.is_empty() {
             self.status = "select geometry first".to_string();
@@ -326,6 +333,41 @@ mod tests {
             "creation does not pick the strategy from the object"
         );
         assert!(app.status.contains("created"), "status: {}", app.status);
+    }
+
+    #[test]
+    fn a_multi_image_selection_puts_every_image_in_the_operation() {
+        let mut app = StencilApp::new(None);
+        let place = |app: &mut StencilApp, name: &str| {
+            app.place_image(stencilcraft_doc::RasterImage {
+                id: 0,
+                name: name.to_string(),
+                x_mm: 0.0,
+                y_mm: 0.0,
+                width_mm: 10.0,
+                height_mm: 10.0,
+                rotation_deg: 0.0,
+                width_px: 1,
+                height_px: 1,
+                png_base64: String::new().into(),
+                original_png_base64: None,
+            });
+            app.selected_image.expect("the placed image is selected")
+        };
+        let first = place(&mut app, "first.png");
+        let second = place(&mut app, "second.png");
+        // A marquee over both images, with no shapes: only the list carries them.
+        app.selected_images = vec![first, second];
+        app.selected_image = None;
+
+        app.request_bulk(BulkKind::AllSelected);
+
+        let op = app.engine.doc.operations.first().expect("one operation");
+        assert_eq!(
+            op.members,
+            vec![first, second],
+            "the operation covers the whole image selection, not only its lead"
+        );
     }
 
     fn app_with_shapes(count: u32) -> StencilApp {

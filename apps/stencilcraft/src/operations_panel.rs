@@ -231,18 +231,12 @@ impl StencilApp {
                         } else if after.column == LINK_COLUMN {
                             let id = op.id;
                             let name = op.name.clone();
-                            let candidate =
-                                crate::operations::link_candidate(op, &self.prefs.profiles)
-                                    .map(|profile| profile.name.clone());
+                            // The glyph names the candidate, so link that exact profile.
+                            let index = linked_profile_index(op, &self.prefs.profiles);
                             if !after.on {
                                 self.detached_ops.insert(id);
                                 self.status = format!("unlinked operation {name}");
-                            } else if let Some(index) =
-                                self.prefs.profiles.iter().position(|profile| {
-                                    profile.name == op.name
-                                        || Some(&profile.name) == candidate.as_ref()
-                                })
-                            {
+                            } else if let Some(index) = index {
                                 // Linking means applying the profile that runs this
                                 // kind, asking first when the settings differ.
                                 self.detached_ops.remove(&id);
@@ -874,6 +868,18 @@ fn new_operation_footer(ui: &mut egui::Ui, bulk: &mut Option<BulkKind>, add_to_c
     });
 }
 
+/// The profile index the link glyph applies: the candidate it names, else a profile whose
+/// name is the operation's. Matching the operation name first could apply another profile
+/// (a Raster candidate vs the base Engrave the operation is named after).
+fn linked_profile_index(
+    op: &stencilcraft_doc::Operation,
+    profiles: &[crate::operations::Profile],
+) -> Option<usize> {
+    crate::operations::link_candidate(op, profiles)
+        .and_then(|profile| profiles.iter().position(|p| std::ptr::eq(p, profile)))
+        .or_else(|| profiles.iter().position(|p| p.name == op.name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -951,6 +957,43 @@ mod tests {
         let id = app.engine.doc.operations[index].id;
         app.op_selection = crate::ui_e2e::one_selection(OpKey::Op(id));
         id
+    }
+
+    #[test]
+    fn the_link_glyph_applies_the_candidate_it_names() {
+        use stencilcraft_doc::{Operation, OperationKind, OperationSettings, Strategy};
+
+        let base =
+            crate::operations::Profile::new(1, 0, "Engrave", OperationKind::Engrave, "#000000");
+        let mut raster = crate::operations::Profile::new(
+            2,
+            0,
+            "Raster Engrave",
+            OperationKind::Engrave,
+            "#000000",
+        );
+        raster.settings.strategy = Some(Strategy::Raster);
+        let profiles = vec![base, raster];
+
+        let op = Operation {
+            id: 1,
+            name: "Engrave".to_string(),
+            kind: OperationKind::Engrave,
+            settings: OperationSettings {
+                strategy: Some(Strategy::Raster),
+                ..Default::default()
+            },
+            color: None,
+            visible: true,
+            locked: false,
+            members: Vec::new(),
+            icon: None,
+        };
+        let index = linked_profile_index(&op, &profiles).expect("a candidate");
+        assert_eq!(
+            profiles[index].name, "Raster Engrave",
+            "the click applies the profile the glyph names, not the base one the operation is named after"
+        );
     }
 
     #[test]

@@ -2700,7 +2700,7 @@ mod tests {
                 settings: Default::default(),
                 color: None,
                 icon: None,
-                members: vec![1, 2],
+                members: vec![1, 2, 3],
             },
         );
         let op = e.doc.operations[0].id;
@@ -2708,12 +2708,12 @@ mod tests {
         assert_eq!(
             e.doc.operations[0].members,
             vec![3],
-            "the deleted shapes are gone and the live one stays"
+            "the deleted members are gone and the live member stays"
         );
         // Undo brings the shapes back with their membership.
         e.run(Command::Undo).unwrap();
         assert_eq!(e.doc.shape_count(), 3);
-        assert_eq!(e.doc.operations[0].members, vec![1, 2]);
+        assert_eq!(e.doc.operations[0].members, vec![1, 2, 3]);
         e.run(Command::Redo).unwrap();
         assert_eq!(e.doc.operations[0].members, vec![3]);
         // The document stays valid, so the operation itself can still be deleted.

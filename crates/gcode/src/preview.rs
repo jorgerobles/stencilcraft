@@ -459,20 +459,22 @@ impl State {
 
     /// Fills in an empty operation's reason from a writer warning that names it.
     fn operation_warning(&mut self, warning: &str) {
-        let Some((name, reason)) = warning
-            .strip_prefix("operation ")
-            .and_then(|rest| rest.split_once(": "))
-        else {
+        let Some(rest) = warning.strip_prefix("operation ") else {
             return;
         };
-        let name = name.trim();
-        if let Some(op) = self
-            .operations
-            .iter_mut()
-            .rev()
-            .find(|op| op.name == name && matches!(op.status, PreviewStatus::Empty(_)))
-        {
-            op.status = PreviewStatus::Empty(reason.trim().to_string());
+        // Match the operation's whole name: splitting at the first ": " would truncate
+        // a name that contains one.
+        let Some(index) = self.operations.iter().rposition(|op| {
+            matches!(op.status, PreviewStatus::Empty(_))
+                && rest
+                    .strip_prefix(op.name.as_str())
+                    .is_some_and(|tail| tail.starts_with(": "))
+        }) else {
+            return;
+        };
+        let name_len = self.operations[index].name.len();
+        if let Some(reason) = rest.get(name_len + 2..) {
+            self.operations[index].status = PreviewStatus::Empty(reason.trim().to_string());
         }
     }
 }
@@ -502,27 +504,35 @@ const KIND_WORDS: [&str; 10] = [
 /// suffix is matched from the right against a known kind word: an operation whose own name
 /// contains `) skipped: ` keeps its name instead of being read as a skipped pass.
 fn split_header(rest: &str) -> (String, String, Option<String>) {
-    let mut bare: Option<(usize, &'static str)> = None;
-    for kind in KIND_WORDS {
-        let marker = format!(" ({kind})");
-        let mut from = rest.len();
-        while let Some(at) = rest[..from].rfind(&marker) {
-            let after = &rest[at + marker.len()..];
-            if let Some(reason) = after.strip_prefix(" skipped: ") {
-                return (
-                    rest[..at].to_string(),
-                    kind.to_string(),
-                    Some(reason.to_string()),
-                );
-            }
-            if after.is_empty() && bare.is_none() {
-                bare = Some((at, kind));
-            }
-            from = at;
-        }
+    // The writer always ends a header with its kind suffix, so a bare suffix at the very
+    // end wins: a name that itself contains " (kind) skipped: " stays whole.
+    let bare = KIND_WORDS
+        .into_iter()
+        .filter_map(|kind| {
+            let marker = format!(" ({kind})");
+            rest.strip_suffix(marker.as_str())
+                .map(|name| (name.len(), kind))
+        })
+        .max_by_key(|(at, _)| *at);
+    if let Some((at, kind)) = bare {
+        return (rest[..at].to_string(), kind.to_string(), None);
     }
-    match bare {
-        Some((at, kind)) => (rest[..at].to_string(), kind.to_string(), None),
+    // No bare suffix: a skipped pass, `name (kind) skipped: reason`. Take the rightmost
+    // marker so a reason that mentions another kind does not split the name early.
+    let skipped = KIND_WORDS
+        .into_iter()
+        .filter_map(|kind| {
+            let marker = format!(" ({kind}) skipped: ");
+            rest.rfind(marker.as_str())
+                .map(|at| (at, at + marker.len(), kind))
+        })
+        .max_by_key(|(at, _, _)| *at);
+    match skipped {
+        Some((at, reason_at, kind)) => (
+            rest[..at].to_string(),
+            kind.to_string(),
+            rest.get(reason_at..).map(str::to_string),
+        ),
         None => (rest.to_string(), String::new(), None),
     }
 }

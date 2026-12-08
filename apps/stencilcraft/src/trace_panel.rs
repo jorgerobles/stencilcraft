@@ -281,16 +281,14 @@ fn build_piece(
         image.height_mm / f64::from(image.height_px.max(1)),
     );
     let (fx, fy) = (f64::from(ox), f64::from(oy));
-    let x0 = image.x_mm + fx * sx;
-    let y0 = image.y_mm + fy * sy;
     let (cw, ch) = crop.dimensions();
-    // The crop's rectangle in the image's own millimetres, placed in the document (a turned
-    // image puts the preview where the pixels will burn).
-    let corners =
-        area_corners([x0, y0, f64::from(cw) * sx, f64::from(ch) * sy]).map(|p| image.to_world(p));
+    // The crop's rectangle in the image's own millimetres; `to_world` adds the image
+    // origin, so adding it here too would move the preview twice.
+    let corners = area_corners([fx * sx, fy * sy, f64::from(cw) * sx, f64::from(ch) * sy])
+        .map(|p| image.to_world(p));
     if outline {
         let traced = stencilcraft_raster::trace(&crop, options).map_err(|e| e.to_string())?;
-        let map = |p: Point| image.to_world(Point::new(x0 + p.x * sx, y0 + p.y * sy));
+        let map = |p: Point| image.to_world(Point::new(fx * sx + p.x * sx, fy * sy + p.y * sy));
         let outlines = traced
             .contours
             .iter()
@@ -883,6 +881,42 @@ mod tests {
             app.status
         );
         assert!(app.panels.trace.area.is_none() && app.panels.trace.palette.is_empty());
+    }
+
+    #[test]
+    fn a_traced_whole_image_lands_on_the_image_once() {
+        use craft_raster_codecs::common::{Pixel, Pixels};
+        let pixels = Pixels::from_fn(20, 20, |x, y| {
+            if (5..15).contains(&x) && (5..15).contains(&y) {
+                Pixel([0, 0, 0, 255])
+            } else {
+                Pixel([255, 255, 255, 255])
+            }
+        });
+        let mut image = stencilcraft_raster::place(&pixels, "moved", 25.4).expect("placed");
+        image.x_mm = 100.0;
+        image.y_mm = 50.0;
+        let size = image.width_mm;
+        let area = [image.x_mm, image.y_mm, size, size];
+
+        let piece = build_piece(
+            &egui::Context::default(),
+            &image,
+            area,
+            &TraceOptions::default(),
+            true,
+            egui::Color32::BLACK,
+        )
+        .expect("build")
+        .expect("a piece");
+
+        let corner = piece.corners[0];
+        assert!(
+            (corner.x - image.x_mm).abs() < 1e-6 && (corner.y - image.y_mm).abs() < 1e-6,
+            "corner {corner:?} sits at the image origin ({}, {}), not one origin further",
+            image.x_mm,
+            image.y_mm
+        );
     }
 
     #[test]
