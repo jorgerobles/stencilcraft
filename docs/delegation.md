@@ -37,10 +37,15 @@ request open or merged (Candidate links it).
 
 ## Duplication to unwind
 
-`apps/stencilcraft/src/control.rs` grows a control surface of its own (`ui.find`, `ui.input`,
+`apps/stencilcraft/src/control.rs` grew a control surface of its own (`ui.find`, `ui.input`,
 `ui.state`, screenshots) while `craft-automation` — already at the rev this workspace pins —
 drives a running app with the same vocabulary: `ui.find` with `name`, `role`, `within` and
 `index` over the kept accessibility tree, synthetic `Move`, `Drag`, `Wheel`, `KeyPress` and
-`Click`, and a bounded screenshot queue. The app's `--control` should be the shared channel with
-an app method table on top, not a second implementation. `ui.state` (operations, picks, view) is
-document state and stays here; the rest moves to `craft-automation` in its own pull request.
+`Click`, and a bounded screenshot queue.
+
+- **Moved:** `ui.find`. It is `craft-automation`'s `access::access_method` over the tree the
+  window host keeps (`apps/stencilcraft/src/control_access.rs`). The app's own matcher is gone.
+- **Stays:** `ui.state` (operations, picks, view) is document state and belongs here.
+- **Open:** `ui.input` feeds egui the pointer and key events the shared channel also sends, and
+  the screenshot is the app's own crop of its centre viewport. Both are candidates for the
+  shared channel, in a change of their own.
