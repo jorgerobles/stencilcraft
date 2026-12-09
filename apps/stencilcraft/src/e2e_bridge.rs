@@ -13,6 +13,10 @@ use crate::StencilApp;
 /// The most events one `ui.input` request may queue.
 const MAX_EVENTS: usize = 512;
 
+/// The most events that may wait for egui at once across requests: the app removes one per frame,
+/// so a client that sends faster than it draws must be refused rather than grow the queue.
+const MAX_PENDING: usize = 4096;
+
 /// Frames drawn after the last queued event reached egui.
 const SETTLE_FRAMES: u8 = 4;
 
@@ -25,12 +29,19 @@ fn reply(id: &Value, result: Result<Value, String>) -> String {
 }
 
 fn number(event: &Value, key: &str) -> Result<f32, String> {
-    event
+    let value = event
         .get(key)
         .and_then(Value::as_f64)
         .filter(|v| v.is_finite())
-        .map(|v| v as f32)
-        .ok_or_else(|| format!("`{key}` must be a finite number"))
+        .ok_or_else(|| format!("`{key}` must be a finite number"))?;
+    // A finite f64 can still be past f32's range, and the cast would make it an infinity egui
+    // would happily hit-test with.
+    let value = value as f32;
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(format!("`{key}` is too large for a point"))
+    }
 }
 
 impl StencilApp {
@@ -45,8 +56,12 @@ impl StencilApp {
         let id = value.get("id").cloned().unwrap_or(Value::Null);
         let result = match method {
             "ui.input" => self.queue_input(value.pointer("/params/events")),
-            _ => Ok(self.ui_state()),
+            _ => self.ui_state(),
         };
+        if is_notification(&value) {
+            // A JSON-RPC notification has no id and takes no answer, but it still applies.
+            return Some(String::new());
+        }
         Some(reply(&id, result))
     }
 
@@ -114,6 +129,11 @@ impl StencilApp {
             }
         }
         let count = queued.len();
+        if self.synthetic_events.len() + count > MAX_PENDING {
+            return Err(format!(
+                "more than {MAX_PENDING} events are already waiting for the window"
+            ));
+        }
         self.synthetic_pos = pos;
         self.synthetic_events.extend(queued);
         Ok(json!({"queued": count}))
@@ -139,7 +159,14 @@ impl StencilApp {
 
     /// What a test needs to aim: the placed images with their corners in window points, the
     /// picks, the queue length (zero once every event reached egui) and the view.
-    fn ui_state(&self) -> Value {
+    ///
+    /// `Err` while the canvas still holds the previous document's view: `doc.open` swaps the
+    /// document in the drain loop, and the corners of the new one are only real once the canvas has
+    /// fitted it. A client asks again instead of clicking a stale position.
+    fn ui_state(&self) -> Result<Value, String> {
+        if !self.view_initialized {
+            return Err("the canvas has not fitted this document yet: ask again".into());
+        }
         let corner = |p: craft_behavior::kurbo::Point| {
             let at = self
                 .view
@@ -166,13 +193,43 @@ impl StencilApp {
                 })
             })
             .collect();
-        json!({
+        Ok(json!({
             "images": images,
             "selected_image": self.selected_image,
             "selected_shapes": self.selected_shapes,
             "box_part": format!("{:?}", self.box_part),
             "pending_events": self.synthetic_events.len() + usize::from(self.synthetic_settle),
             "view": {"zoom": self.view.zoom, "pan_mm": [self.view.pan_mm.x, self.view.pan_mm.y]},
-        })
+        }))
+    }
+}
+
+/// Whether `line`'s object is a JSON-RPC notification: it names a version and carries no `id`.
+fn is_notification(value: &Value) -> bool {
+    value.get("jsonrpc").is_some() && value.get("id").is_none()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_point_past_f32_is_refused() {
+        let huge = json!({"x": 1e100, "y": 10.0});
+        assert!(super::number(&huge, "x").is_err());
+        assert_eq!(super::number(&huge, "y"), Ok(10.0));
+        let ordinary = json!({"x": -12.5, "y": 800.0});
+        assert_eq!(super::number(&ordinary, "x"), Ok(-12.5));
+    }
+
+    #[test]
+    fn only_a_versioned_line_without_an_id_is_a_notification() {
+        assert!(super::is_notification(
+            &json!({"jsonrpc": "2.0", "method": "ui.input"})
+        ));
+        assert!(!super::is_notification(
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "ui.input"})
+        ));
+        assert!(!super::is_notification(&json!({"method": "ui.input"})));
     }
 }

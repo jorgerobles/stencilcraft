@@ -74,6 +74,11 @@ impl Session {
             std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700))
                 .map_err(|e| fail(e.to_string()))?;
         }
+        // The placeholder is spawned before Weston so a session that cannot start leaves no
+        // process behind: nothing has run yet when it fails.
+        let placeholder = Command::new("true")
+            .spawn()
+            .map_err(|e| fail(format!("placeholder: {e}")))?;
         let socket = "wl-stencilcraft-e2e";
         let weston = Command::new(weston_bin)
             .args([
@@ -91,9 +96,7 @@ impl Session {
             .map_err(|e| fail(format!("weston: {e}")))?;
         let mut session = Session {
             weston,
-            app: Command::new("true")
-                .spawn()
-                .map_err(|e| fail(e.to_string()))?,
+            app: placeholder,
             port: 0,
             dir: dir.clone(),
         };
@@ -118,6 +121,10 @@ impl Session {
             .env("VK_ICD_FILENAMES", icd)
             .env("WGPU_BACKEND", "vulkan")
             // A run never reads or writes the user's preferences, recovered sessions or caches.
+            // The app's own override wins over XDG_CONFIG_HOME, so it must point at the run's
+            // private config too: otherwise an inherited profile is opened and its recent files
+            // are written.
+            .env("STENCILCRAFT_CONFIG_DIR", make("config")?)
             .env("XDG_CONFIG_HOME", make("config")?)
             .env("XDG_DATA_HOME", make("data")?)
             .env("XDG_STATE_HOME", make("state")?)
@@ -137,21 +144,28 @@ impl Session {
             std::thread::sleep(Duration::from_millis(300));
         }
         // A first screenshot makes the window draw complete frames (shaders, textures) before any input.
-        session.screenshot(&session.dir.join("warmup.png"));
+        let _ = session.screenshot(&session.dir.join("warmup.png"));
         // The window fits the page to its first frames: aim only once what is on screen stops moving.
         let mut last = String::new();
         let mut steady = 0;
+        let mut trouble = String::new();
         let deadline = Instant::now() + Duration::from_secs(30);
         while steady < 3 {
             std::thread::sleep(Duration::from_millis(400));
-            let now = session
-                .state()
-                .map(|s| s["images"].to_string() + &s["view"].to_string())
-                .unwrap_or_default();
-            steady = if now == last { steady + 1 } else { 0 };
-            last = now;
+            match session.state() {
+                Ok(state) => {
+                    let now = state["images"].to_string() + &state["view"].to_string();
+                    steady = if now == last { steady + 1 } else { 0 };
+                    last = now;
+                }
+                // Not ready is a reason to wait, not to treat the view as steady.
+                Err(e) => {
+                    steady = 0;
+                    trouble = e;
+                }
+            }
             if Instant::now() > deadline {
-                return Err(fail("the view did not settle in 30 s".into()));
+                return Err(fail(format!("the view did not settle in 30 s: {trouble}")));
             }
         }
         Ok(session)
@@ -205,8 +219,12 @@ impl Session {
         self.call("ui.state", json!({}))
     }
 
-    pub fn screenshot(&self, path: &Path) {
-        let _ = self.call("app.screenshot", json!({"path": path}));
+    /// Writes a screenshot to `path`; `Err` says why it could not, so a failed scenario does not
+    /// print a screenshot that was never taken.
+    pub fn screenshot(&self, path: &Path) -> Result<(), String> {
+        self.call("app.screenshot", json!({"path": path}))
+            .map(|_| ())
+            .map_err(|error| format!("screenshot {}: {error}", path.display()))
     }
 }
 

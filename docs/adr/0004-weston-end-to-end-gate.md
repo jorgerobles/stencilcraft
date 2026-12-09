@@ -29,8 +29,10 @@ through its queue, its token — is a separate change with its own risk, not a p
 
 1. **The gate that needs a real window runs StencilCraft on a headless Weston** (`--backend=headless`,
    pixman renderer) with software Vulkan (lavapipe, `vulkan-swrast`), in a private `XDG_RUNTIME_DIR`
-   and socket, with `DISPLAY` unset and private `XDG_CONFIG/DATA/STATE/CACHE` homes. It never touches
-   the user's session or preferences, and a machine with a display is not needed.
+   and socket, with `DISPLAY` unset, private `XDG_CONFIG/DATA/STATE/CACHE` homes and
+   `STENCILCRAFT_CONFIG_DIR` pointed at the run's private config (`XDG_CONFIG_HOME` alone is not
+   enough: the app's own override wins over it). It never touches the user's session or preferences,
+   and a machine with a display is not needed.
 2. **The app is driven through `--control`, with `ui.input` and `ui.state` added in `e2e_bridge.rs`
    and `ui.find` taken from `craft-automation`:**
    - `ui.input` queues pointer and key events (`move`, `down`, `up`, `click`, `key`) in window points.
@@ -43,8 +45,9 @@ through its queue, its token — is a separate change with its own risk, not a p
    - `ui.find` `{name, role?, within?, index?}` is `craft-automation`'s, over the access tree the window
      host keeps while the control port is on: a control is named by its accessible name, role and ancestor
      and comes back with its place in window points, whether it is enabled and focused, and the state
-     fields the node reports. A name that matches nothing, matches several or is disabled is an error that
-     says which; hidden nodes are not listed, so a control with no name cannot be found, which is what
+     fields the node reports. A name that matches nothing or matches several is an error that says
+     which; a disabled control is returned with `enabled: false`, and the click step is what refuses
+     to press it. Hidden nodes are not listed, so a control with no name cannot be found, which is what
      makes it a finding.
    Steps aim at what the app reports, never at a coordinate written in a feature file.
 3. **Scenarios are Gherkin**, in `apps/stencilcraft/specs/weston/*.feature`, tagged `@weston`, run by
@@ -64,15 +67,17 @@ through its queue, its token — is a separate change with its own risk, not a p
    the scenarios with `E2E_WESTON=1 E2E_REQUIRE=1`. Without `E2E_WESTON` the e2e test binary prints that it
    skipped and exits 0 (so `cargo test --workspace` needs no compositor). With `E2E_REQUIRE=1` a machine
    without Weston or lavapipe fails the gate and never passes a gate that ran nothing.
-6. **A failed scenario saves a screenshot** to `target/e2e-artifacts/`.
+6. **A failed scenario saves a screenshot** to `target/e2e-artifacts/`, best effort. A session that
+   could not start, or a scenario whose first step is malformed, fails before there is a window to
+   capture; a capture that fails is reported on its own line, never as a screenshot that exists.
 
 ## Consequences
 
-- The first scenarios, run against the placed-image box of the Phase 6 branch, found a defect no
+- The first scenarios, run against the placed-image box, found a defect no
   kittest scenario could: dragging a corner handle scaled the image freely, not in proportion,
   because the app read the part under the pointer (`hovered`), empty once the pointer leaves the
   handle, and not the part held through the drag (`held`). That scenario and its fix ship with the
-  image box, in the PR that stacks on Phase 6. The shapes' selection box on `main` reads its part
+  image box, in the branch that adds it. The shapes' selection box on `main` reads its part
   the same way (`hovered.or(picked)`); whether it shares the defect is not checked here.
 - Writing the first scenarios showed what a driver for egui must do: hover before a press, send a
   press and its release on consecutive frames, wait for the view to stop moving after start-up, keep

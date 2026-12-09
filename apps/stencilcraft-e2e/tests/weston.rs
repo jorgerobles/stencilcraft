@@ -30,8 +30,19 @@ fn main() -> ExitCode {
     let bin = std::env::var_os("STENCILCRAFT_BIN")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            let target = std::env::var_os("CARGO_TARGET_DIR")
-                .map_or_else(|| root.join("target"), PathBuf::from);
+            let target = std::env::var_os("CARGO_TARGET_DIR").map_or_else(
+                || root.join("target"),
+                |dir| {
+                    // `cargo xtask e2e` may hand a relative one down; resolve it against the
+                    // repository, not against whatever directory the test was started in.
+                    let dir = PathBuf::from(dir);
+                    if dir.is_absolute() {
+                        dir
+                    } else {
+                        root.join(dir)
+                    }
+                },
+            );
             target.join("debug/stencilcraft")
         });
     let artifacts = root.join("target/e2e-artifacts");
@@ -83,8 +94,12 @@ fn main() -> ExitCode {
                         "{}.png",
                         scenario.name.replace(|c: char| !c.is_alphanumeric(), "-")
                     ));
-                    session.screenshot(&shot);
-                    println!("FAILED {label}: {why} (screenshot: {})", shot.display());
+                    match session.screenshot(&shot) {
+                        Ok(()) => {
+                            println!("FAILED {label}: {why} (screenshot: {})", shot.display());
+                        }
+                        Err(e) => println!("FAILED {label}: {why} (screenshot failed: {e})"),
+                    }
                     failed += 1;
                 }
             }
