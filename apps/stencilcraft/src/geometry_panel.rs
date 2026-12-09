@@ -1,6 +1,6 @@
 use crate::StencilApp;
 use crate::rows::{
-    GeoKey, GeoRowInfo, GeoSource, GeometryDrag, RowVisual, TagTarget, image_of_geo_selection,
+    GeoKey, GeoRowInfo, GeoSource, GeometryDrag, RowVisual, TagTarget, images_of_geo_selection,
     parent_group, push_shape_row, shapes_of_geo_selection,
 };
 use craft_behavior::{IconId, Selection};
@@ -445,10 +445,11 @@ impl StencilApp {
         if (tree_changed || !shapes.is_empty()) && shapes != self.selected_shapes {
             self.select_exact(shapes);
         }
-        // An image row stands for the placed image, never for a shape: shapes and an
-        // image are not selected together.
+        // Image rows stand for the placed images, never for a shape: shapes and images are
+        // not selected together.
         if tree_changed && self.selected_shapes.is_empty() {
-            self.selected_image = image_of_geo_selection(&self.geo_selection.items);
+            self.selected_images = images_of_geo_selection(&self.geo_selection.items);
+            self.selected_image = self.selected_images.last().copied();
         }
         // The tree itself made (or left) this selection: nothing to follow.
         self.geo_synced = self.selected_shapes.clone();
