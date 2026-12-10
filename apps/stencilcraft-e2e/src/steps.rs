@@ -204,6 +204,44 @@ impl World {
                     Err("the image is where it was".into())
                 }
             }
+            s if s.starts_with("I click the tab ") => {
+                let name = s
+                    .trim_start_matches("I click the tab ")
+                    .trim_matches('"')
+                    .to_string();
+                // The tab itself, not the panel it opens: the panel carries the same name.
+                let found = session.call("ui.find", json!({"role": "tab", "name": name}))?;
+                let control = match found["matches"].as_array().map(Vec::as_slice) {
+                    Some([one]) => one.clone(),
+                    Some([]) | None => return Err(format!("no tab \"{name}\" on screen")),
+                    Some(many) => return Err(format!("{} tabs named \"{name}\"", many.len())),
+                };
+                let at = centre(&control)?;
+                session.input(json!([{"t": "click", "x": at.0, "y": at.1}]))
+            }
+            s if s.starts_with("I click the operation row ") => {
+                let name = s
+                    .trim_start_matches("I click the operation row ")
+                    .trim_matches('"')
+                    .to_string();
+                // The row is named by its own text, which a reader matches by prefix: the row
+                // also shows the pass, its members and its speed.
+                let found = session.call(
+                    "ui.find",
+                    json!({"role": "treeitem", "name_contains": name}),
+                )?;
+                let control = match found["matches"].as_array().map(Vec::as_slice) {
+                    Some([one]) => one.clone(),
+                    Some([]) | None => {
+                        return Err(format!("no operation row \"{name}\" on screen"));
+                    }
+                    Some(many) => {
+                        return Err(format!("{} operation rows contain \"{name}\"", many.len()));
+                    }
+                };
+                let at = centre(&control)?;
+                session.input(json!([{"t": "click", "x": at.0, "y": at.1}]))
+            }
             s if s.starts_with("I click ") => {
                 let target = Target::parse(&s["I click ".len()..])
                     .ok_or_else(|| format!("`{s}`: name the control in quotes"))?;
@@ -228,6 +266,48 @@ impl World {
                     (true, 0) => Err(format!("no {} on screen", target.describe())),
                     (false, n) if n > 0 => Err(format!("{n} {} on screen", target.describe())),
                     _ => Ok(()),
+                }
+            }
+            "no status names a failure" => {
+                // The status line is the only place the app reports a refused command (rule 15).
+                let found = session.call("ui.find", json!({"name_contains": "could not"}))?;
+                if found["count"].as_u64().unwrap_or(0) > 0 {
+                    Err("the status line reports a failed command".into())
+                } else {
+                    Ok(())
+                }
+            }
+            s if s.starts_with("the profile ") && s.contains(" counts ") => {
+                let rest = s.trim_start_matches("the profile ");
+                let (name, tail) = rest
+                    .split_once("\" counts ")
+                    .ok_or_else(|| format!("`{s}`: name the profile in quotes"))?;
+                let name = name.trim_matches('"');
+                let want: u64 = tail
+                    .split_whitespace()
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .ok_or_else(|| format!("`{s}`: the count is a number"))?;
+                let found = session.call(
+                    "ui.find",
+                    json!({"name_contains": format!("linked to Profile {name}")}),
+                )?;
+                let counts: Vec<u64> = found["matches"]
+                    .as_array()
+                    .map(|m| {
+                        m.iter()
+                            .filter_map(|c| c["name"].as_str())
+                            .filter_map(|n| n.split_whitespace().next())
+                            .filter_map(|n| n.parse().ok())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if counts.contains(&want) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "\"{want} linked to Profile {name}\" is not on screen (found {counts:?})"
+                    ))
                 }
             }
             "I press Ctrl+Z" => session.input(json!([{"t": "key", "key": "Z", "ctrl": true}])),
