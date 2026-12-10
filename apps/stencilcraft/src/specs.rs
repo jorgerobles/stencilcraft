@@ -95,7 +95,7 @@ impl World {
     }
 
     fn run(&mut self) {
-        self.h().run();
+        crate::ui_e2e::settle(self.h());
     }
 
     fn surface(&mut self, surface: Surface) -> Result<(), String> {
@@ -814,7 +814,7 @@ fn step(w: &mut World, text: &str) -> Result<(), String> {
                     modifiers: egui::Modifiers::NONE,
                 });
             }
-            w.h().run();
+            crate::ui_e2e::settle(w.h());
         }
         return Ok(());
     }
