@@ -58,10 +58,10 @@ mod bulk;
 mod click_draw;
 mod colour_panels;
 mod control;
+mod control_access;
 mod design_file_compatibility;
 mod distort_tool;
 mod doc_tabs;
-mod e2e_access;
 mod e2e_bridge;
 mod effects;
 mod erase_colour;
@@ -2062,8 +2062,6 @@ pub struct StencilApp {
     pub synthetic_pos: Option<egui::Pos2>,
     /// Frames still to draw after the last queued event, so egui's one-frame-late widget results land.
     pub synthetic_settle: u8,
-    /// The controls of the last frame, kept for `ui.find` while the control port is on.
-    pub access_controls: Option<e2e_access::Shared>,
     /// Settings of the Transform, Replicate, Offset, Modify and Point Editing panels.
     pub panels: panels::PanelState,
     /// Nightly session-health handle (empty in stable builds).
@@ -2428,7 +2426,6 @@ impl StencilApp {
             synthetic_events: std::collections::VecDeque::new(),
             synthetic_pos: None,
             synthetic_settle: 0,
-            access_controls: None,
             panels: panels::PanelState::default(),
             nightly_session: nightly_session::shared(),
             unclean_notice_shown: false,
@@ -2447,6 +2444,10 @@ impl StencilApp {
             pending.push(job);
         }
         for job in pending {
+            if let Some(reply) = control_access::request(ctx, &job.line) {
+                let _ = job.reply.send(reply);
+                continue;
+            }
             if let Some(path) = screenshot_request(&job.line) {
                 request_screenshot(ctx, path, job);
                 continue;
@@ -2562,7 +2563,7 @@ impl StencilApp {
         if let Some(port) = self.control_port {
             let ctx = cc.egui_ctx.clone();
             self.control_jobs = control::serve(port, move || ctx.request_repaint());
-            self.access_controls = Some(e2e_access::install(&cc.egui_ctx));
+            control_access::install(&cc.egui_ctx);
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
