@@ -4582,6 +4582,7 @@ impl StencilApp {
             .iter()
             .map(|i| i.id)
             .find(|id| !before.contains(id));
+        self.selected_images = self.selected_image.into_iter().collect();
         if self.selected_image.is_some() {
             self.set_selection([]);
             self.status = "placed image (trace it from the Trace panel)".to_string();
@@ -8186,6 +8187,7 @@ impl StencilApp {
                     if !self.canvas_selection_additive {
                         self.set_selection([]);
                         self.selected_image = None;
+                        self.selected_images.clear();
                     }
                 }
                 self.last_drag_delta = egui::Vec2::ZERO;
